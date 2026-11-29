@@ -55,7 +55,6 @@ struct unlock_transaction_work {
 	const struct gpu_unlock_610_firmware *bundle; /* borrowed immutable shared assets */
 	const struct gpu_unlock_610_booter *booter;
 	const struct gu_payload *payload; /* borrowed, selected by the Booter */
-	const struct firmware *loader_fw;
 	u64 usable_fb, vga_base, frts_size;
 	struct gpu_unlock_layout_out layout;
 	struct unlock_transaction_page *pages;
@@ -439,103 +438,56 @@ static int unlock_transaction_layout(struct unlock_transaction_work *work)
 	u32 mb, vga, lo, hi, plm;
 	int ret;
 
-	if (work->card->family->turing_layout) {
-		ktime_t deadline = ktime_add_us(ktime_get(), 3000000);
-		u32 range = 0, vga_reg = 0, mag, scale;
-		u64 fb_bytes;
+	if (read_bar(work, GU_GFW_FB_SIZE_OFFSET, &mb) || !mb || mb == ~0u ||
+	    read_bar(work, GU_VGA_WORKSPACE_BASE_OFFSET, &vga) || vga == ~0u ||
+	    read_bar(work, GU_MMU_LOCK_CFG_PLM_OFFSET, &plm) || plm == ~0u || !(plm & 1) ||
+	    read_bar(work, GU_MMU_LOCK_ADDR_LO_OFFSET, &lo) || lo == ~0u ||
+	    read_bar(work, GU_MMU_LOCK_ADDR_HI_OFFSET, &hi) || hi == ~0u)
+		return GU_RESULT(-ENODEV);
+	/* Keep the cold board inputs in the USB kernel log even on layout failure.
+	 * Register values after NVIDIA binds cannot reconstruct this state. */
+	dev_dbg(&work->pdev->dev,
+		 "layout inputs: fb_mb=%#x vga=%#x mmu_plm=%#x mmu_lo=%#x mmu_hi=%#x image=%llu boot=%u\n",
+		 mb, vga, plm, lo, hi, (unsigned long long)work->bundle->image_span.size,
+		 work->bundle->boot_desc.image_size);
+	in->usable_fb = (u64)mb << 20;
+	if (in->usable_fb < 256ull << 20) {
+		dev_err(&work->pdev->dev, "layout rejected: usable FB below 256 MiB\n");
+		return GU_RESULT(-ERANGE);
+	}
+	/* kgspPopulateWprMeta_TU102: PRAMIN is the top 1 MiB fallback. */
+	in->vga_base = in->usable_fb - (1ull << 20);
+	if (vga & (1u << 3)) {
+		in->vga_base = (u64)(vga >> 8) << 16;
+		if (in->vga_base < in->usable_fb - (1ull << 20))
+			in->vga_base = in->usable_fb - 0x20000;
+	}
+	if (in->vga_base >= in->usable_fb) {
+		dev_err(&work->pdev->dev, "layout rejected: VGA base at or above usable FB\n");
+		return GU_RESULT(-ERANGE);
+	}
+	in->mmu_lock_low = (u64)(lo >> 4) << 12;
+	{
+		/* VAL is bits 31:4; the address is that field shifted by 12.
+		 * memmgrBlockMemLockedMemory_GA100 only treats the lock as the
+		 * VBIOS end-of-FB reservation when its exclusive high address is
+		 * the FB top. A lock elsewhere is not that reservation. GA102
+		 * has no scrubber, so WPR must stay in the pre-scrubbed top. */
+		u64 mmu_hi = (u64)(hi >> 4) << 12;
+		u64 mmu_top = mmu_hi > ~0ull - 0xffffull ? ~0ull :
+			(mmu_hi + 0xffffull) & ~0xffffull;
+		bool top_lock;
 
-		for (;;) {
-			if (read_bar(work, GU_TU102_FB_RANGE_OFFSET, &range) ||
-			    read_bar(work, GU_VGA_WORKSPACE_BASE_OFFSET, &vga_reg))
-				return GU_RESULT(-ENODEV);
-			if (range != ~0u && (range & 0xffff0000u) != 0xbadf0000u &&
-			    ((range >> 4) & 0x3fu))
-				break;
-			if (ktime_compare(ktime_get(), deadline) >= 0) {
-				dev_err(&work->pdev->dev,
-					"layout rejected: Turing FB range not ready (%#x)\n", range);
-				return GU_RESULT(-ETIMEDOUT);
-			}
-			usleep_range(20000, 21000);
-		}
+		in->mmu_lock_valid = mmu_hi >= in->mmu_lock_low;
+		top_lock = in->mmu_lock_valid && (mmu_top >> 20) == (in->usable_fb >> 20);
 		dev_dbg(&work->pdev->dev,
-			 "layout inputs: tu102 range=%#x vga=%#x image=%llu boot=%u\n",
-			 range, vga_reg,
-			 (unsigned long long)work->bundle->image_span.size,
-			 work->bundle->boot_desc.image_size);
-		mag = (range >> 4) & 0x3fu;
-		scale = range & 0xfu;
-		fb_bytes = (u64)mag << (scale + 20);
-		if (range & (1u << 30))
-			fb_bytes = fb_bytes / 16 * 15;
-		in->usable_fb = fb_bytes;
-		if (in->usable_fb < 256ull << 20) {
-			dev_err(&work->pdev->dev, "layout rejected: usable FB below 256 MiB\n");
-			return GU_RESULT(-ERANGE);
-		}
-		in->vga_base = in->usable_fb - (1ull << 20);
-		if (vga_reg & (1u << 3)) {
-			in->vga_base = (u64)(vga_reg >> 8) << 16;
-			if (in->vga_base < in->usable_fb - (1ull << 20))
-				in->vga_base = in->usable_fb - 0x20000;
-		}
-		if (in->vga_base >= in->usable_fb) {
-			dev_err(&work->pdev->dev, "layout rejected: VGA base at or above usable FB\n");
-			return GU_RESULT(-ERANGE);
-		}
-		in->mmu_lock_valid = false;
-	} else {
-		if (read_bar(work, GU_GFW_FB_SIZE_OFFSET, &mb) || !mb || mb == ~0u ||
-		    read_bar(work, GU_VGA_WORKSPACE_BASE_OFFSET, &vga) || vga == ~0u ||
-		    read_bar(work, GU_MMU_LOCK_CFG_PLM_OFFSET, &plm) || plm == ~0u || !(plm & 1) ||
-		    read_bar(work, GU_MMU_LOCK_ADDR_LO_OFFSET, &lo) || lo == ~0u ||
-		    read_bar(work, GU_MMU_LOCK_ADDR_HI_OFFSET, &hi) || hi == ~0u)
-			return GU_RESULT(-ENODEV);
-		/* Keep the cold board inputs in the USB kernel log even on layout failure.
-		 * Register values after NVIDIA binds cannot reconstruct this state. */
-		dev_dbg(&work->pdev->dev,
-			 "layout inputs: fb_mb=%#x vga=%#x mmu_plm=%#x mmu_lo=%#x mmu_hi=%#x image=%llu boot=%u\n",
-			 mb, vga, plm, lo, hi, (unsigned long long)work->bundle->image_span.size,
-			 work->bundle->boot_desc.image_size);
-		in->usable_fb = (u64)mb << 20;
-		if (in->usable_fb < 256ull << 20) {
-			dev_err(&work->pdev->dev, "layout rejected: usable FB below 256 MiB\n");
-			return GU_RESULT(-ERANGE);
-		}
-		/* kgspPopulateWprMeta_TU102: PRAMIN is the top 1 MiB fallback. */
-		in->vga_base = in->usable_fb - (1ull << 20);
-		if (vga & (1u << 3)) {
-			in->vga_base = (u64)(vga >> 8) << 16;
-			if (in->vga_base < in->usable_fb - (1ull << 20))
-				in->vga_base = in->usable_fb - 0x20000;
-		}
-		if (in->vga_base >= in->usable_fb) {
-			dev_err(&work->pdev->dev, "layout rejected: VGA base at or above usable FB\n");
-			return GU_RESULT(-ERANGE);
-		}
-		in->mmu_lock_low = (u64)(lo >> 4) << 12;
-		{
-			/* VAL is bits 31:4; the address is that field shifted by 12.
-			 * memmgrBlockMemLockedMemory_GA100 only treats the lock as the
-			 * VBIOS end-of-FB reservation when its exclusive high address is
-			 * the FB top. A lock elsewhere is not that reservation. GA102
-			 * has no scrubber, so WPR must stay in the pre-scrubbed top. */
-			u64 mmu_hi = (u64)(hi >> 4) << 12;
-			u64 mmu_top = mmu_hi > ~0ull - 0xffffull ? ~0ull :
-				(mmu_hi + 0xffffull) & ~0xffffull;
-			bool top_lock;
-
-			in->mmu_lock_valid = mmu_hi >= in->mmu_lock_low;
-			top_lock = in->mmu_lock_valid && (mmu_top >> 20) == (in->usable_fb >> 20);
+			 "layout mmu: lo=%#llx hi=%#llx hi_exclusive=%#llx constrain=%u\n",
+			 (unsigned long long)in->mmu_lock_low, (unsigned long long)mmu_hi,
+			 (unsigned long long)mmu_top, top_lock);
+		if (!top_lock) {
 			dev_dbg(&work->pdev->dev,
-				 "layout mmu: lo=%#llx hi=%#llx hi_exclusive=%#llx constrain=%u\n",
-				 (unsigned long long)in->mmu_lock_low, (unsigned long long)mmu_hi,
-				 (unsigned long long)mmu_top, top_lock);
-			if (!top_lock) {
-				dev_dbg(&work->pdev->dev,
-					 "mmu lock ignored: high address is not the FB top\n");
-				in->mmu_lock_valid = false;
-			}
+				 "mmu lock ignored: high address is not the FB top\n");
+			in->mmu_lock_valid = false;
 		}
 	}
 	in->frts_size = 1ull << 20;
@@ -564,10 +516,8 @@ static int unlock_transaction_layout(struct unlock_transaction_work *work)
 		 (unsigned long long)work->layout.frts_offset,
 		 (unsigned long long)work->layout.wpr_end,
 		 (unsigned long long)(in->usable_fb - (256ull << 20)));
-	/* GA102 has no scrubber: all reservations must fit the pre-scrubbed top.
-	 * Turing uses the VBIOS FB range without that scrubber constraint. */
-	if (!work->card->family->turing_layout &&
-	    work->layout.nonwpr_start < in->usable_fb - (256ull << 20)) {
+	/* GA102 has no scrubber: every reservation must fit the pre-scrubbed top. */
+	if (work->layout.nonwpr_start < in->usable_fb - (256ull << 20)) {
 		dev_err(&work->pdev->dev, "layout rejected: reservations below pre-scrubbed top 256 MiB\n");
 		return GU_RESULT(-ERANGE);
 	}
@@ -781,7 +731,7 @@ static int unlock_transaction_fwsec(struct unlock_transaction_work *work)
 	size_t mapped = 0;
 	u8 *rom = NULL;
 	struct gpu_unlock_fwsec fw;
-	u32 fuse_raw = 0, version = 0, scratch = 0, wpr_lo = 0, wpr_hi = 0;
+	u32 fuse_raw = 0, sig_at = 0, version = 0, scratch = 0, wpr_lo = 0, wpr_hi = 0;
 	u16 command;
 	struct gu_falcon_evidence launch = { };
 	u64 frts = work->layout.frts_offset;
@@ -804,8 +754,7 @@ static int unlock_transaction_fwsec(struct unlock_transaction_work *work)
 		dev_err(&work->pdev->dev, "FWSEC-FRTS not found in board ROM (%d)\n", ret);
 		goto out;
 	}
-	if (fw.version != work->card->family->fwsec_version ||
-	    (fw.version == 3 && fw.engine_mask != 0x400)) {
+	if (fw.engine_mask != 0x400) {
 		dev_err(&work->pdev->dev, "FWSEC: unsupported GSP engine mask=%#x\n", fw.engine_mask);
 		ret = -EOPNOTSUPP;
 		goto out;
@@ -818,20 +767,17 @@ static int unlock_transaction_fwsec(struct unlock_transaction_work *work)
 	ret = gpu_unlock_fwsec_patch_frts(work->fwsec.cpu, &fw, frts);
 	if (ret)
 		goto out;
-	if (fw.version == 3) {
-		u32 sig_at = 0;
-		if (!fw.ucode_id ||
-		    read_bar(work, GU_FUSE_GSP_UCODE1 + (fw.ucode_id - 1) * 4, &fuse_raw)) {
-			ret = -EIO;
-			goto out;
-		}
-		version = gpu_unlock_fuse_version(fuse_raw);
-		dev_dbg(&work->pdev->dev, "FWSEC fuse: raw=%#x version=%u\n", fuse_raw, version);
-		ret = gpu_unlock_fwsec_sig_offset(fw.sig_versions, version, 384, &sig_at);
-		if (ret)
-			goto out;
-		memcpy((u8 *)work->fwsec.cpu + fw.data_off + fw.pkc_off, rom + fw.sig_off + sig_at, 384);
+	if (!fw.ucode_id ||
+	    read_bar(work, GU_FUSE_GSP_UCODE1 + (fw.ucode_id - 1) * 4, &fuse_raw)) {
+		ret = -EIO;
+		goto out;
 	}
+	version = gpu_unlock_fuse_version(fuse_raw);
+	dev_dbg(&work->pdev->dev, "FWSEC fuse: raw=%#x version=%u\n", fuse_raw, version);
+	ret = gpu_unlock_fwsec_sig_offset(fw.sig_versions, version, 384, &sig_at);
+	if (ret)
+		goto out;
+	memcpy((u8 *)work->fwsec.cpu + fw.data_off + fw.pkc_off, rom + fw.sig_off + sig_at, 384);
 	pci_set_master(work->pdev);
 	work->master = true;
 	if (diag_pci_word(work, false, PCI_COMMAND, &command) ||
@@ -842,17 +788,7 @@ static int unlock_transaction_fwsec(struct unlock_transaction_work *work)
 	/* Preserve conservative DMA retention from the moment FWSEC may access it,
 	 * including reset/load failures. Launch evidence is observed separately. */
 	work->firmware_started = true;
-	if (fw.version == 2) {
-		const struct gu_falcon_loader_image program = {
-			.loader = work->loader_fw ? (const u32 *)work->loader_fw->data : NULL,
-			.loader_size = work->loader_fw ? work->loader_fw->size : 0,
-			.dma = work->fwsec.dma, .data_off = fw.data_off,
-			.imem_pa = fw.imem_pa, .imem_ns_size = fw.imem_ns_size,
-			.imem_sec_pa = fw.imem_sec_pa, .imem_sec_size = fw.imem_sec_size,
-			.dmem_size = fw.dmem_size,
-		};
-		ret = gu_falcon_loader(&io, &gsp, &program, &launch);
-	} else {
+	{
 		const struct gu_falcon_hs_image program = {
 			.dma = work->fwsec.dma, .code_off = 0, .code_size = fw.imem_size,
 			.code_va = fw.imem_va, .code_pa = fw.imem_pa,
@@ -1032,17 +968,7 @@ static int unlock_transaction_boot(struct unlock_transaction_work *work)
 	/* This Booter build consumes the WprMeta sysmem address as a 64-bit
 	 * mailbox pair: MAILBOX0 low, MAILBOX1 high.  The reference exit leaves
 	 * the same pair in the mailboxes, which is the completion echo. */
-	if (work->card->family->booter->launch == GU_SEC2_DIRECT) {
-		const struct gu_falcon_direct_image program = {
-			.words = work->booter_buf.cpu,
-			.os_code_off = h->os_code_off, .os_code_size = h->os_code_size,
-			.app_code_off = h->app_code_off, .app_code_size = h->app_code_size,
-			.os_data_off = h->os_data_off, .os_data_size = h->os_data_size,
-			.mailbox0 = lower_32_bits(work->meta.dma),
-			.mailbox1 = upper_32_bits(work->meta.dma),
-		};
-		ret = gu_falcon_direct(&io, &sec2, &program, &launch);
-	} else {
+	{
 		const struct gu_falcon_hs_image program = {
 			.dma = work->booter_buf.dma,
 			.code_off = h->app_code_off, .code_size = h->app_code_size,
@@ -1591,8 +1517,7 @@ int gpu_unlock_610_unlock(const struct gu_device *device, const struct gpu_unloc
 	booter = gpu_unlock_610_booter_find(shared, work->card->family->booter);
 	if (!assets || !assets->prepared || assets->error || !booter || !booter->fw ||
 	    !work->card->family->booter->payload ||
-	    gu_payload_check(work->card->family->booter->payload) ||
-	    (work->card->family->loader && !shared->loader)) {
+	    gu_payload_check(work->card->family->booter->payload)) {
 		ret = assets && assets->prepared && assets->error ? assets->error : -EINVAL;
 		pci_dev_put(work->pdev);
 		kfree(work);
@@ -1601,11 +1526,9 @@ int gpu_unlock_610_unlock(const struct gu_device *device, const struct gpu_unloc
 	work->bundle = assets;
 	work->booter = booter;
 	work->payload = work->card->family->booter->payload;
-	work->loader_fw = work->card->family->loader ? shared->loader : NULL;
-	dev_dbg(&pdev->dev, "recipe selection: device=%#x family=%s payload=%s privileged=%zu host=%zu launch=%u\n",
+	dev_dbg(&pdev->dev, "recipe selection: device=%#x family=%s payload=%s privileged=%zu host=%zu\n",
 		 pdev->device, work->card->family->name, work->payload->name,
-		 work->card->family->privileged.count, work->card->family->host.count,
-		 work->card->family->booter->launch);
+		 work->card->family->privileged.count, work->card->family->host.count);
 	work->resume = resume;
 	/* After resume GFW may still be running: check and wait before reading
 	 * the layout. Firmware preparation has already completed for the round. */

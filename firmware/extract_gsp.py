@@ -10,10 +10,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-FIRMWARE = (
-    "firmware/gsp_ga10x.bin",
-    "firmware/gsp_tu10x.bin",
-)
+FIRMWARE = ("firmware/gsp_ga10x.bin",)
 NOTICE = "LICENSE"
 VERSION = "610.43.03"
 HEADER_BYTES = 1 << 20

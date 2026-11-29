@@ -36,18 +36,6 @@ struct gu_falcon_hs_image {
 	 * across reset is tolerated, as RM does. GA102 GSP and SEC2 keep it. */
 	bool stale_halt_ok;
 };
-struct gu_falcon_direct_image {
-	const u32 *words;
-	u32 os_code_off, os_code_size, app_code_off, app_code_size;
-	u32 os_data_off, os_data_size;
-	u32 mailbox0, mailbox1;
-};
-struct gu_falcon_loader_image {
-	const u32 *loader;
-	size_t loader_size;
-	dma_addr_t dma;
-	u32 data_off, imem_pa, imem_ns_size, imem_sec_pa, imem_sec_size, dmem_size;
-};
 
 int gu_falcon_poll(const struct gu_falcon_io *io, u32 offset, u32 mask, u32 expect,
 		   unsigned int budget_us, bool timeout_is_failure, u32 *last);
@@ -59,9 +47,5 @@ int gu_falcon_reset(const struct gu_falcon_io *io, const struct gu_falcon_engine
 		    struct gu_falcon_evidence *evidence);
 int gu_falcon_hs(const struct gu_falcon_io *io, const struct gu_falcon_engine *eng,
 		 const struct gu_falcon_hs_image *image, struct gu_falcon_evidence *evidence);
-int gu_falcon_direct(const struct gu_falcon_io *io, const struct gu_falcon_engine *eng,
-		     const struct gu_falcon_direct_image *image, struct gu_falcon_evidence *evidence);
-int gu_falcon_loader(const struct gu_falcon_io *io, const struct gu_falcon_engine *eng,
-		     const struct gu_falcon_loader_image *image, struct gu_falcon_evidence *evidence);
 
 #endif

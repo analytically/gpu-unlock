@@ -61,6 +61,13 @@ jobs:
       - uses: actions/checkout@v5
       - run: sh .github/ci/module.sh
 
+  unit:
+    name: unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: make -C tests/unit check
+
   package:
     name: package (${{ matrix.image }})
     needs: inputs

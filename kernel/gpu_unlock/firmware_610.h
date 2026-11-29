@@ -27,16 +27,14 @@ struct gpu_unlock_610_booter {
 	struct gpu_unlock_booter_hdr hdr;
 };
 
-#define GU_SHARED_BUNDLES 3
-#define GU_SHARED_BOOTERS 3
+#define GU_SHARED_BUNDLES 1
+#define GU_SHARED_BOOTERS 1
 
 /* One coordination round. Bundles and Booters are interned by descriptor
  * pointer, so families that share a Booter load it once. */
 struct gpu_unlock_610_shared {
 	struct gpu_unlock_610_firmware bundle[GU_SHARED_BUNDLES];
 	struct gpu_unlock_610_booter booter[GU_SHARED_BOOTERS];
-	const struct firmware *loader;
-	const char *loader_name;
 };
 
 static inline const struct gpu_unlock_610_firmware *

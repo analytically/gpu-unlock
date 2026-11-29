@@ -26,3 +26,4 @@
 modules.order
 Module.symvers
 packaging/*/NVIDIA-Linux-x86_64-610.43.03-no-compat32.run
+tests/unit/build/

@@ -174,29 +174,6 @@ static int ensure_booter(struct pci_dev *pdev, struct gpu_unlock_610_shared *sha
 	return 0;
 }
 
-static int ensure_loader(struct pci_dev *pdev, struct gpu_unlock_610_shared *shared,
-			 const char *name)
-{
-	const struct firmware *loader = NULL;
-	int ret;
-
-	if (!name)
-		return 0;
-	if (shared->loader)
-		return shared->loader_name == name ? 0 : -EINVAL;
-	ret = request_scoped(&pdev->dev, &loader, name);
-	if (ret)
-		return ret;
-	if (loader->size != 768) {
-		dev_err(&pdev->dev, "invalid generic Falcon loader: bytes=%zu\n", loader->size);
-		release_firmware(loader);
-		return -EINVAL;
-	}
-	shared->loader = loader;
-	shared->loader_name = name;
-	return 0;
-}
-
 int gpu_unlock_610_load_shared(const struct gu_device *device, struct gpu_unlock_610_shared *shared)
 {
 	struct pci_dev *pdev;
@@ -226,7 +203,6 @@ int gpu_unlock_610_load_shared(const struct gu_device *device, struct gpu_unlock
 	ret = ensure_booter(pdev, shared, family->booter);
 	if (ret)
 		goto out;
-	ret = ensure_loader(pdev, shared, family->loader);
 out:
 	if (ret)
 		release_bundle(assets);
@@ -244,23 +220,10 @@ void gpu_unlock_610_release_shared(struct gpu_unlock_610_shared *shared)
 		release_bundle(&shared->bundle[i]);
 	for (i = 0; i < GU_SHARED_BOOTERS; i++)
 		release_firmware(shared->booter[i].fw);
-	release_firmware(shared->loader);
 	memset(shared, 0, sizeof(*shared));
 }
 
-MODULE_FIRMWARE(GU_FW_BOOTER_GA100);
 MODULE_FIRMWARE(GU_FW_BOOTER_GA102);
-MODULE_FIRMWARE(GU_FW_LOADER);
 MODULE_FIRMWARE(GU_FW_GSP_GA10X);
 MODULE_FIRMWARE(GU_FW_BOOT_GA102);
 MODULE_FIRMWARE(GU_FW_DESC_GA102);
-MODULE_FIRMWARE(GU_FW_GSP_GA100);
-MODULE_FIRMWARE(GU_FW_BOOT_GA100);
-MODULE_FIRMWARE(GU_FW_DESC_GA100);
-MODULE_FIRMWARE(GU_FW_BOOTER_AD102);
-MODULE_FIRMWARE(GU_FW_BOOT_AD102);
-MODULE_FIRMWARE(GU_FW_DESC_AD102);
-MODULE_FIRMWARE(GU_FW_BOOTER_TU102);
-MODULE_FIRMWARE(GU_FW_BOOT_TU102);
-MODULE_FIRMWARE(GU_FW_DESC_TU102);
-MODULE_FIRMWARE(GU_FW_SEC2_BL_TU102);

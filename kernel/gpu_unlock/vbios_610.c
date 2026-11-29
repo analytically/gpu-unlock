@@ -127,53 +127,6 @@ static int descriptor(const u8 *rom, size_t length, u64 off,
 	GU_NOTE("FWSEC descriptor: offset=%#llx ROM_bytes=%zu header=%#x\n",
 		(unsigned long long)off, length, hdr);
 	fw.version = (hdr >> 8) & 0xff;
-	/* v2 generic-loader descriptor. TU102 and GA100 share this layout, but
-	 * TU102 uses a non-zero secure IMEM base inside the same image. */
-	if ((hdr & 1) && fw.version == 2) {
-		u32 sec_base, sec_size, code_size_aligned, data_size_aligned;
-
-		if (size < 60 || range(length, off, size))
-			return GU_DIAG(-EINVAL);
-		/* The generic loader starts at zero and loads DMEM at zero. */
-		if (r32(rom + off + 12) || r32(rom + off + 44))
-			return GU_DIAG(-EINVAL);
-		stored = r32(rom + off + 4);
-		if (!stored || stored > ~(u32)0 - 255)
-			return GU_DIAG(-EINVAL);
-		fw.image_size = (stored + 255) & ~255u;
-		if (range(length, off + size, fw.image_size))
-			return GU_DIAG(-EINVAL);
-		fw.image_off = off + size;
-		fw.interface_off = r32(rom + off + 16);
-		fw.imem_pa = r32(rom + off + 20);
-		fw.imem_size = r32(rom + off + 24);
-		fw.imem_va = r32(rom + off + 28);
-		sec_base = r32(rom + off + 32);
-		sec_size = r32(rom + off + 36);
-		if (sec_size > fw.imem_size || sec_size > ~(u32)0 - 255 ||
-		    sec_base < fw.imem_va ||
-		    sec_base - fw.imem_va > ~(u32)0 - fw.imem_pa)
-			return GU_DIAG(-EINVAL);
-		fw.imem_sec_size = (sec_size + 255) & ~255u;
-		fw.imem_ns_size = fw.imem_size - sec_size;
-		fw.imem_sec_pa = sec_base - fw.imem_va + fw.imem_pa;
-		fw.data_off = r32(rom + off + 40);
-		fw.dmem_pa = r32(rom + off + 44);
-		fw.dmem_size = r32(rom + off + 48);
-		code_size_aligned = (fw.imem_size + 255) & ~255u;
-		data_size_aligned = (fw.dmem_size + 255) & ~255u;
-		if (!fw.imem_size || !fw.dmem_size ||
-		    range(fw.image_size, 0, fw.imem_size) ||
-		    range(fw.image_size, fw.imem_sec_pa, fw.imem_sec_size) ||
-		    range(fw.image_size, fw.data_off, fw.dmem_size) ||
-		    range(code_size_aligned, fw.imem_pa, fw.imem_size) ||
-		    range(code_size_aligned, fw.imem_sec_pa, fw.imem_sec_size) ||
-		    range(data_size_aligned, fw.dmem_pa, fw.dmem_size) ||
-		    range(fw.dmem_size, fw.interface_off, 4))
-			return GU_DIAG(-EINVAL);
-		*out = fw;
-		return 0;
-	}
 	/* vDesc: bit 0 set, version in bits 15:8, size in bits 31:16. */
 	if (!(hdr & 1) || ((hdr >> 8) & 0xff) != 3 || size < 44)
 		return GU_DIAG(-EOPNOTSUPP);

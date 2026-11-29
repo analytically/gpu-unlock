@@ -14,15 +14,8 @@ MAGIC = 0x314C5442
 
 # Generated NVIDIA sources this script reads.
 SOURCES = (
-    'g_bindata_kgspGetBinArchiveBooterLoadUcode_AD102.c',
-    'g_bindata_kgspGetBinArchiveBooterLoadUcode_GA100.c',
     'g_bindata_kgspGetBinArchiveBooterLoadUcode_GA102.c',
-    'g_bindata_kgspGetBinArchiveBooterLoadUcode_TU102.c',
-    'g_bindata_kgspGetBinArchiveGspRmBoot_AD102.c',
-    'g_bindata_kgspGetBinArchiveGspRmBoot_GA100.c',
     'g_bindata_kgspGetBinArchiveGspRmBoot_GA102.c',
-    'g_bindata_kgspGetBinArchiveGspRmBoot_TU102.c',
-    'g_bindata_ksec2GetBinArchiveBlUcode_TU102.c',
 )
 
 
@@ -112,36 +105,12 @@ def extract_assets(source_root: Path, output: Path) -> None:
     for index in (1,3,8,10,12):
         if not fields[index+1] or fields[index]+fields[index+1] > len(image):
             raise ValueError('bootloader descriptor range outside image')
-    blobs = {'gsp_boot_ga102.bin': image, 'gsp_boot_desc_ga102.bin': desc}
-    for chip in ('GA100', 'GA102'):
-        blobs[f'booter_load_{chip.lower()}.bin'] = build_bundle(
-            inputs[f'g_bindata_kgspGetBinArchiveBooterLoadUcode_{chip}.c'])
-    ga100_boot = inputs['g_bindata_kgspGetBinArchiveGspRmBoot_GA100.c']
-    blobs['gsp_boot_ga100.bin'] = _array_bytes(ga100_boot, 'UCODE_IMAGE')[0]
-    blobs['gsp_boot_desc_ga100.bin'] = _array_bytes(ga100_boot, 'UCODE_DESC')[0]
-    loader = inputs['g_bindata_ksec2GetBinArchiveBlUcode_TU102.c']
-    if not re.search(r'UCODE_DESC_data\s*=\s*\{\s*0xfd,\s*0,\s*\{\s*0x0,\s*0x200,\s*0x200,\s*0x100\s*}', loader):
-        raise ValueError('unsupported generic loader descriptor')
-    blobs['falcon_loader.bin'] = _array_bytes(loader, 'UCODE_IMAGE')[0]
-    ad102_boot = inputs['g_bindata_kgspGetBinArchiveGspRmBoot_AD102.c']
-    blobs['booter_load_ad102.bin'] = build_bundle(inputs['g_bindata_kgspGetBinArchiveBooterLoadUcode_AD102.c'])
-    blobs['gsp_boot_ad102.bin'] = _array_bytes(ad102_boot, 'UCODE_IMAGE_PROD')[0]
-    blobs['gsp_boot_desc_ad102.bin'] = _array_bytes(ad102_boot, 'UCODE_DESC_PROD')[0]
-    tu102_boot = inputs['g_bindata_kgspGetBinArchiveGspRmBoot_TU102.c']
-    tu102_image = _array_bytes(tu102_boot, 'UCODE_IMAGE')[0]
-    tu102_desc = _array_bytes(tu102_boot, 'UCODE_DESC')[0]
-    if len(tu102_desc) != 76 or struct.unpack('<I', tu102_desc[:4])[0] != 4 or \
-            len(tu102_image) != 4096:
-        raise ValueError('unsupported TU102 bootloader descriptor')
-    tu102_bl = _array_bytes(
-        inputs['g_bindata_ksec2GetBinArchiveBlUcode_TU102.c'], 'UCODE_IMAGE')[0]
-    if len(tu102_bl) != 768:
-        raise ValueError('unexpected TU102 SEC2 loader size')
-    blobs['booter_load_tu102.bin'] = build_bundle(
-        inputs['g_bindata_kgspGetBinArchiveBooterLoadUcode_TU102.c'], 16)
-    blobs['gsp_boot_tu102.bin'] = tu102_image
-    blobs['gsp_boot_desc_tu102.bin'] = tu102_desc
-    blobs['sec2_bl_tu102.bin'] = tu102_bl
+    blobs = {
+        'gsp_boot_ga102.bin': image,
+        'gsp_boot_desc_ga102.bin': desc,
+        'booter_load_ga102.bin': build_bundle(
+            inputs['g_bindata_kgspGetBinArchiveBooterLoadUcode_GA102.c']),
+    }
     output.mkdir(parents=True, exist_ok=True)
     for name, data in blobs.items():
         (output/name).write_bytes(data)

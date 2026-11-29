@@ -25,7 +25,6 @@
 #define GU_FALCON_HWCFG2_OFFSET       0x000000f4u
 #define GU_FALCON_CPUCTL_OFFSET       0x00000100u
 #define GU_FALCON_BOOTVEC_OFFSET      0x00000104u
-#define GU_FALCON_HWCFG_OFFSET        0x00000108u
 #define GU_FALCON_DMACTL_OFFSET       0x0000010cu
 #define GU_FALCON_DMATRFBASE_OFFSET   0x00000110u
 #define GU_FALCON_DMATRFMOFFS_OFFSET  0x00000114u
@@ -33,12 +32,6 @@
 #define GU_FALCON_DMATRFFBOFFS_OFFSET 0x0000011cu
 #define GU_FALCON_DMATRFBASE1_OFFSET  0x00000128u
 #define GU_FALCON_CPUCTL_ALIAS_OFFSET 0x00000130u
-/* Host IMEM/DMEM access port 0. */
-#define GU_FALCON_IMEMC_OFFSET        0x00000180u
-#define GU_FALCON_IMEMD_OFFSET        0x00000184u
-#define GU_FALCON_IMEMT_OFFSET        0x00000188u
-#define GU_FALCON_DMEMC_OFFSET        0x000001c0u
-#define GU_FALCON_DMEMD_OFFSET        0x000001c4u
 #define GU_FALCON_ENGINE_OFFSET       0x000003c0u
 #define GU_FALCON_FHSTATE_OFFSET      0x0000005cu
 #define GU_SEC2_CSBERRSTAT_OFFSET     0x00000244u
@@ -71,28 +64,11 @@
 #define GU_WPR2_ALIGN                 0x00020000u
 
 #define GU_WPR_CFG_PLM_OFFSET         0x001fa7ccu
-#define GU_FBPA_PLM_OFFSET            0x009a0148u
 #define GU_WPR_PLM_OFFSET             0x001fa7c4u
 #define GU_FEAT_PLM_OFFSET            0x00823804u
-#define GU_XVE_PLM_OFFSET             0x00088ff4u
-#define GU_XVE_B_PLM_OFFSET           0x00088ab4u
-#define GU_XVE_C_PLM_OFFSET           0x00088ff8u
-#define GU_FEAT2_PLM_OFFSET           0x00823b00u
-#define GU_OPT_PLM_OFFSET             0x008200fcu
-#define GU_RECONFIG_PLM_OFFSET        0x008200d8u
-#define GU_PJTAG_PLM_OFFSET           0x0000c840u
-#define GU_PJTAG_SEC_PLM_OFFSET       0x0000c848u
-#define GU_FEAT_READOUT_1_OFFSET      0x00823818u
-#define GU_SPEED_READOUT_MASK         0x07ffffffu
 #define GU_FEAT_SS0_OFFSET            0x0082381cu
 #define GU_FEAT_SS1_OFFSET            0x00823820u
 
-/* Turing keeps the same FEAT fields at the TU102 register aperture. */
-#define GU_TU102_FEAT_PLM_OFFSET      0x00409650u
-#define GU_TU102_FEAT_READOUT_OFFSET  0x00409668u
-#define GU_TU102_FEAT_SS0_OFFSET      0x00409664u
-#define GU_TU102_FEAT_SS1_OFFSET      0x0040966cu
-#define GU_TU102_FB_RANGE_OFFSET      0x00100ce0u
 /* SS0 has eight 4-bit fields; SS1 has one. Value 8 selects full rate. */
 #define GU_SS0_UNLOCK                 0x88888888u
 #define GU_SS1_UNLOCK                 0x8u

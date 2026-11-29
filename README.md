@@ -2,7 +2,7 @@
 
 ### Your GeForce runs AI at half speed. This fixes it.
 
-![Version](https://img.shields.io/badge/version-2.0.0-76b900)![RTX 20 | 30 | 40](https://img.shields.io/badge/GeForce-RTX%2020%20%7C%2030%20%7C%2040-76b900?logo=nvidia&logoColor=white)![Linux](https://img.shields.io/badge/platform-Linux-informational?logo=linux&logoColor=white)![License GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-blue)![Stars](https://img.shields.io/github/stars/Zagitta/gpu-unlock?style=flat&color=yellow)
+![Version](https://img.shields.io/badge/version-2.0.0-76b900)![RTX 30](https://img.shields.io/badge/GeForce-RTX%2030-76b900?logo=nvidia&logoColor=white)![Linux](https://img.shields.io/badge/platform-Linux-informational?logo=linux&logoColor=white)![License GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-blue)![Stars](https://img.shields.io/github/stars/Zagitta/gpu-unlock?style=flat&color=yellow)
 
 **Up to 2× FP16 / BF16 / TF32 tensor throughput** · **+25–55% LLM prefill** · **+25–50% fine-tuning** · **+30–55% image generation**
 
@@ -21,12 +21,16 @@ to redo when NVIDIA releases a new driver.
 
 ## Supported GPUs
 
-| Generation                | Cards                                                                                                                  | Status                    |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| **Ampere** (RTX 30)       | RTX 3050, 3060, 3060 Ti, 3070, 3070 Ti, 3080, 3080 Ti, 3090, 3090 Ti, plus RTX 3070/3080 Laptop GPUs                   | Stable, 100+ user reports |
-| **Ada Lovelace** (RTX 40) | RTX 4060, 4060 Ti, 4070, 4070 SUPER, 4070 Ti, 4070 Ti SUPER, 4080, 4080 SUPER, 4090, 4090 D, RTX 4050/4060 Laptop GPUs | Experimental              |
-| **Turing** (RTX 20)       | RTX 2060, 2060 SUPER, 2070, 2070 SUPER, 2080, 2080 SUPER, 2080 Ti, Titan RTX                                           | Experimental              |
-| Blackwell (RTX 50)        |                                                                                                                        | Not supported             |
+| Generation          | Cards                                                                                                         | Status                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| **Ampere** (RTX 30) | RTX 3050, 3060, 3060 Ti, 3070, 3070 Ti, 3080, 3080 Ti, 3090, 3090 Ti, RTX 2050, and the GA106/GA107 laptop GPUs | Stable, 100+ user reports |
+
+This branch carries the Ampere GA10x recipe only: GA102, GA103, GA104, GA106 and
+GA107, one register recipe for all of them. Turing (RTX 20) and Ada (RTX 40) are
+not supported here — their recipes, launch paths and firmware were removed to
+keep the module to a single family. Blackwell (RTX 50) was never supported. The
+RTX 2050 and the GA106/GA107 laptop parts came in with upstream pull requests,
+so they have fewer reports than the desktop RTX 30 cards.
 
 Laptops only stay unlocked if the dedicated GPU is never fully powered off.  
 Many laptops power it down when idle, which silently resets the unlock. Turning  
@@ -54,12 +58,6 @@ Dense matrix multiply (FP32 accumulation, stock power limits):
 | RTX 3080 10 GB | 65 TFLOPS | 113 TFLOPS | +73% |
 | RTX 3090 | 75 TFLOPS | 125 TFLOPS | +65% |
 | RTX 3090 Ti (450 W) | 88 TFLOPS | 157 TFLOPS | +80% |
-| RTX 4070 Ti | 81 TFLOPS | 150 TFLOPS | +84% |
-| RTX 4080 | 104 TFLOPS | 193 TFLOPS | +87% |
-| RTX 4090 | 165 TFLOPS | 329 TFLOPS | +100% (peak MMA rate) |
-
-The RTX 4090 runs out of power before it runs out of tensor cores, so large
-GEMMs at stock power limits gain much less than the peak rate suggests.
 
 Real workloads:
 
@@ -87,7 +85,7 @@ users have filed, where you can find full benchmark details and post your own.
 First run:
 
 ```sh
-git clone https://github.com/Zagitta/gpu-unlock
+git clone https://github.com/analytically/gpu-unlock
 cd gpu-unlock
 make install
 ```
@@ -105,6 +103,10 @@ in `/etc/default/grub`, then run `sudo update-grub`.
 (`bootctl status` shows its location).
 - **UKI / generated entries:** add it to `/etc/kernel/cmdline` and regenerate
 your boot images/entries (e.g. `sudo mkinitcpio -P` for mkinitcpio UKIs).
+- **Limine (limine-entry-tool):** `/etc/kernel/cmdline` is *not* what this reads.
+Put `KERNEL_CMDLINE[default]+=" gpu_unlock.targets=all"` in a drop-in under
+`/etc/limine-entry-tool.d/` and rebuild the image the way you normally do
+(`limine-mkinitcpio-install` is the pacman hook entry point).
 
 # FAQ
 
@@ -227,8 +229,15 @@ Check the result with:
 
 ```sh
 journalctl -k -b | grep gpu_unlock
+cat /sys/module/gpu_unlock/status
 lspci -nnk -s 0000:[ID]:00.0
 ```
+
+The status file is one block for the run and one line per card: the family, the
+PCI ID, the driver that ended up bound, and for a card that did not unlock the
+error and its reason (`driver already bound`, `firmware missing`, `timeout`).
+It reads `status: disabled` when the command line does not opt in, `idle` when
+nothing matched, and `patched` / `partial` / `failed` otherwise.
 
 To stop unlocking, remove `gpu_unlock.targets=` from the kernel command line;
 for a one-off boot, delete it in the bootloader's edit screen. Removing the

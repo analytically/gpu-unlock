@@ -1,7 +1,7 @@
 # Firmware provenance and distribution scope
 
-`gsp_ga10x.bin` and `gsp_tu10x.bin` are extracted byte-for-byte from the NVIDIA
-610.43.03 package by `extract_gsp.py`. The Booter and GSP boot images
+`gsp_ga10x.bin` is extracted byte-for-byte from the NVIDIA 610.43.03 package by
+`extract_gsp.py`. The Booter and GSP boot images
 are decoded unchanged from the pinned 610.43.03 source archive. The extraction
 also preserves that package's complete `usr/share/licenses/nvidia-utils/LICENSE`
 as `NVIDIA-LICENSE`. It is installed with the firmware package.
@@ -34,5 +34,4 @@ handover. Those require the Stage 1 hardware experiments.
 The Linux loading geometry, register sequence and success gates are ported from
 [elias-gaeros/gpu-unlock's RTX 4090 work](https://github.com/elias-gaeros/gpu-unlock/blob/rtx4090/rtx4090-register-report.md).
 That report records one successful RTX 4090 production-booter transaction.
-A hardware repeat of the refactored path is still needed. AD102 uses the same per-entry signature image as GA10x. Its
-privileged stores are WPR_CFG, WPR and FEAT.
+A hardware repeat of the refactored path is still needed.

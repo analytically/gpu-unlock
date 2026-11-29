@@ -3,13 +3,22 @@
 #include <linux/init.h>
 #include <linux/list.h>
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/suspend.h>
+#include <linux/sysfs.h>
 
 #include "unlock_610.h"
 #include "recipes.h"
+#include "status.h"
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+#define GU_MATTR_CONST const
+#else
+#define GU_MATTR_CONST
+#endif
 
 static char *targets;
 module_param(targets, charp, 0444);
@@ -26,11 +35,54 @@ struct card {
 	struct gu_device device;
 	bool unlocked;
 	bool prepared;
+	int last_error;
 };
 
 static LIST_HEAD(cards);
 static ASYNC_DOMAIN_EXCLUSIVE(unlock_domain);
 static struct gpu_unlock_610_shared shared;
+static bool pm_registered;
+static bool status_created;
+
+/* Read-only view of what this boot did, one card per line. The card list never
+ * changes after init, so a reader only snapshots two words per card. */
+static ssize_t status_show(GU_MATTR_CONST struct module_attribute *mattr,
+			   struct module_kobject *mk, char *buf)
+{
+	struct gpu_unlock_status_card line;
+	struct card *card;
+	unsigned int total = 0, unlocked = 0;
+	size_t len;
+
+	list_for_each_entry(card, &cards, node) {
+		total++;
+		if (READ_ONCE(card->unlocked))
+			unlocked++;
+	}
+	len = gpu_unlock_status_head(buf, PAGE_SIZE, targets, total, unlocked);
+	list_for_each_entry(card, &cards, node) {
+		struct pci_dev *pdev = card->device.pdev;
+
+		line = (struct gpu_unlock_status_card) {
+			.pci_name = pci_name(pdev),
+			.family = card->device.recipe->family->name,
+			.vendor = pdev->vendor,
+			.device = pdev->device,
+			.unlocked = READ_ONCE(card->unlocked),
+			.error = READ_ONCE(card->last_error),
+		};
+		pci_dev_lock(pdev);
+		line.driver = pdev->driver ? pdev->driver->name : "none";
+		len = gpu_unlock_status_card(buf, PAGE_SIZE, len, &line);
+		pci_dev_unlock(pdev);
+	}
+	return len;
+}
+
+static struct module_attribute status_attr = {
+	.attr = { .name = "status", .mode = 0444 },
+	.show = status_show,
+};
 
 /* The next supported NVIDIA card after from, like pci_get_device(). */
 static struct pci_dev *next_supported(struct pci_dev *from, const struct gu_card **recipe)
@@ -48,16 +100,24 @@ static void unlock_one(void *data, async_cookie_t cookie)
 {
 	struct card *card = data;
 	struct pci_dev *pdev = card->device.pdev;
+	const char *driver = NULL;
 	int ret;
 
 	pci_dev_lock(pdev);
+	driver = pdev->driver ? pdev->driver->name : NULL;
 	ret = pdev->driver ? -EBUSY : gpu_unlock_610_unlock(&card->device, &shared, false);
 	pci_dev_unlock(pdev);
-	if (ret)
-		pci_err(pdev, "gpu_unlock: unlock failed (%d)\n", ret);
+	WRITE_ONCE(card->last_error, ret);
+	WRITE_ONCE(card->unlocked, !ret);
+	if (!ret)
+		pci_info(pdev, "gpu_unlock: patching successful, card unlocked (%s)\n",
+			 card->device.recipe->family->name);
+	else if (ret == -EBUSY)
+		pci_err(pdev, "gpu_unlock: patching failed: driver \"%s\" already bound\n",
+			driver ? driver : "unknown");
 	else
-		pci_info(pdev, "gpu_unlock: unlocked\n");
-	card->unlocked = !ret;
+		pci_err(pdev, "gpu_unlock: patching failed (%d: %s)\n", ret,
+			gpu_unlock_error_reason(ret));
 }
 
 /* After resume, before nvidia resumes the card it suspended. Losing power in
@@ -74,14 +134,21 @@ static void unlock_again(void *data, async_cookie_t cookie)
 	if (nvidia)
 		ret = gpu_unlock_610_unlock(&card->device, &shared, true);
 	pci_dev_unlock(pdev);
-	if (!nvidia)
+	if (!nvidia) {
 		pci_info(pdev, "gpu_unlock: not bound to nvidia, left as is after resume\n");
-	else if (ret == -EALREADY)
+		return;
+	}
+	if (ret == -EALREADY) {
 		pci_info(pdev, "gpu_unlock: still unlocked after resume\n");
-	else if (ret)
-		pci_err(pdev, "gpu_unlock: unlock after resume failed (%d)\n", ret);
+		return;
+	}
+	WRITE_ONCE(card->last_error, ret);
+	WRITE_ONCE(card->unlocked, !ret);
+	if (ret)
+		pci_err(pdev, "gpu_unlock: patching after resume failed (%d: %s)\n", ret,
+			gpu_unlock_error_reason(ret));
 	else
-		pci_info(pdev, "gpu_unlock: unlocked again after resume\n");
+		pci_info(pdev, "gpu_unlock: patching successful, unlocked again after resume\n");
 }
 
 /* Prepare all selected firmware families, then run the ready cards concurrently. */
@@ -91,14 +158,20 @@ static void unlock_cards(async_func_t unlock)
 	int ret;
 
 	list_for_each_entry(card, &cards, node) {
+		/* A card that failed at boot is not retried after a resume. */
+		if (unlock == unlock_again && !READ_ONCE(card->unlocked))
+			continue;
 		ret = gpu_unlock_610_load_shared(&card->device, &shared);
 		card->prepared = !ret;
-		if (ret)
-			pci_err(card->device.pdev, "gpu_unlock: firmware load failed (%d)\n", ret);
+		if (ret) {
+			WRITE_ONCE(card->last_error, ret);
+			pci_err(card->device.pdev, "gpu_unlock: firmware load failed (%d: %s)\n",
+				ret, gpu_unlock_error_reason(ret));
+		}
 	}
 	/* Publish the completed cache only after every selected family is prepared. */
 	list_for_each_entry(card, &cards, node) {
-		if (card->prepared)
+		if (card->prepared && (unlock != unlock_again || READ_ONCE(card->unlocked)))
 			async_schedule_domain(unlock, card, &unlock_domain);
 	}
 	async_synchronize_full_domain(&unlock_domain);
@@ -165,10 +238,14 @@ static void report_unmatched(void)
 static int __init gpu_unlock_init(void)
 {
 	struct pci_dev *pdev = NULL;
-	struct card *card, *next;
+	struct card *card;
 	const struct gu_card *recipe;
 	bool all, enumerated = true;
+	unsigned int total = 0, unlocked = 0;
 
+	/* Readable even when the command line does not opt in. */
+	if (!sysfs_create_file(&THIS_MODULE->mkobj.kobj, &status_attr.attr))
+		status_created = true;
 	/* Loaded ahead of nvidia on every boot; the command line is the opt-in. */
 	if (!targets || !*targets)
 		return 0;
@@ -191,11 +268,26 @@ static int __init gpu_unlock_init(void)
 		report_unmatched();
 	/* nvidia loads once this returns: every card must be finished by then. */
 	unlock_cards(unlock_one);
-	list_for_each_entry_safe(card, next, &cards, node)
-		if (!card->unlocked)
-			drop_card(card);
-	if (!list_empty(&cards))
+	/* A failed card stays listed: dropping it would hide the reason from the
+	 * status knob, and nothing retries it after this boot. */
+	list_for_each_entry(card, &cards, node) {
+		total++;
+		if (READ_ONCE(card->unlocked))
+			unlocked++;
+	}
+	if (total && unlocked == total)
+		pr_info("gpu_unlock: patching completed: %u card(s) unlocked\n", unlocked);
+	else if (unlocked)
+		pr_warn("gpu_unlock: patching completed with errors: %u of %u card(s) unlocked\n",
+			unlocked, total);
+	else if (total)
+		pr_err("gpu_unlock: patching unsuccessful: %u card(s) failed\n", total);
+	else
+		pr_warn("gpu_unlock: no supported card matches targets=\"%s\"\n", targets);
+	if (unlocked) {
 		register_pm_notifier(&pm_nb);
+		pm_registered = true;
+	}
 	return 0;
 }
 
@@ -203,7 +295,9 @@ static void __exit gpu_unlock_exit(void)
 {
 	struct card *card, *next;
 
-	if (!list_empty(&cards))
+	if (status_created)
+		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &status_attr.attr);
+	if (pm_registered)
 		unregister_pm_notifier(&pm_nb);
 	list_for_each_entry_safe(card, next, &cards, node)
 		drop_card(card);

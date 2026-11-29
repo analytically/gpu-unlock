@@ -13,6 +13,7 @@
 #include "payload.h"
 #include "prep_610.h"
 #include "recipes.h"
+#include "status.h"
 #include "vbios_610.h"
 
 static unsigned int checks, failures;
@@ -66,7 +67,7 @@ static void test_cards_are_ampere_only(void)
 		0x2684, 0x2704, 0x2782, 0x2803, 0x2882,	/* AD102..AD107 */
 		0x20b0, 0x20f1,	/* GA100: never in the table */
 	};
-	static const u32 chips[] = { 0x172, 0x173, 0x174, 0x176 };
+	static const u32 chips[] = { 0x172, 0x173, 0x174, 0x176, 0x177 };
 	unsigned int i, j;
 
 	for (i = 0; i < ARRAY_SIZE(ampere); i++) {
@@ -75,7 +76,7 @@ static void test_cards_are_ampere_only(void)
 		CHECK(card != NULL);
 		if (!card)
 			continue;
-		CHECK(strcmp(card->family->name, "GA102/GA103/GA104/GA106") == 0);
+		CHECK(strcmp(card->family->name, "GA102/GA103/GA104/GA106/GA107") == 0);
 		for (j = 0; j < ARRAY_SIZE(chips); j++)
 			if (card->chip == chips[j])
 				break;
@@ -84,6 +85,45 @@ static void test_cards_are_ampere_only(void)
 	for (i = 0; i < ARRAY_SIZE(removed); i++)
 		CHECK(gu_card_find(removed[i]) == NULL);
 	CHECK(gu_card_find(0xffff) == NULL);
+}
+
+/* Ampere device IDs taken from the upstream PRs: GA107 (0x177) from #231,
+ * #245, #357, #327 and #222, and the GA106 mobile IDs from #313/#329/#340.
+ * 0x25ed and 0x25a5 are the two with a hardware-confirmed chip ID.
+ */
+static void test_ampere_device_ids(void)
+{
+	static const struct { u16 id; u32 chip; const char *note; } ids[] = {
+		{ 0x2582, 0x177, "RTX 3050 8GB" },
+		{ 0x25a0, 0x177, "GA107" }, { 0x25a2, 0x177, "GA107" },
+		{ 0x25a5, 0x177, "RTX 3050 Mobile" }, { 0x25a6, 0x177, "GA107" },
+		{ 0x25a7, 0x177, "GA107" }, { 0x25a9, 0x177, "GA107" },
+		{ 0x25aa, 0x177, "GA107" }, { 0x25ab, 0x177, "GA107" },
+		{ 0x25ac, 0x177, "GA107" }, { 0x25ad, 0x177, "GA107" },
+		{ 0x25af, 0x177, "GA107" }, { 0x25b6, 0x177, "GA107" },
+		{ 0x25b8, 0x177, "GA107" }, { 0x25b9, 0x177, "GA107" },
+		{ 0x25ba, 0x177, "GA107" }, { 0x25bb, 0x177, "GA107" },
+		{ 0x25bc, 0x177, "GA107" }, { 0x25bd, 0x177, "GA107" },
+		{ 0x25be, 0x177, "GA107" }, { 0x25bf, 0x177, "GA107" },
+		{ 0x25e0, 0x177, "GA107" }, { 0x25e2, 0x177, "GA107" },
+		{ 0x25e5, 0x177, "GA107" }, { 0x25ec, 0x177, "RTX 3050 6GB Laptop" },
+		{ 0x25ed, 0x177, "RTX 2050" }, { 0x25f9, 0x177, "GA107" },
+		{ 0x25fa, 0x177, "GA107" }, { 0x25fb, 0x177, "GA107" },
+		{ 0x2520, 0x176, "RTX 3060 Laptop" }, { 0x2560, 0x176, "RTX 3060 Laptop" },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		const struct gu_card *card = gu_card_find(ids[i].id);
+
+		checks++;
+		if (!card || card->chip != ids[i].chip) {
+			failures++;
+			fprintf(stderr, "FAIL %04x (%s): %s, chip %#x want %#x\n",
+				ids[i].id, ids[i].note, card ? "wrong chip" : "missing",
+				card ? card->chip : 0, ids[i].chip);
+		}
+	}
 }
 
 /* The GA102 recipe is the audit result: two privileged PLM writes, then the two
@@ -417,6 +457,93 @@ static void test_vbios_rejects_garbage(void)
 	CHECK(gpu_unlock_vbios_fwsec(rom, sizeof(rom), NULL) < 0);
 }
 
+static void test_error_reason(void)
+{
+	CHECK(strcmp(gpu_unlock_error_reason(0), "ok") == 0);
+	CHECK(strcmp(gpu_unlock_error_reason(-EBUSY), "driver already bound") == 0);
+	CHECK(strcmp(gpu_unlock_error_reason(-ENODEV), "device not supported or chip mismatch") == 0);
+	CHECK(strcmp(gpu_unlock_error_reason(-ENOENT), "firmware missing") == 0);
+	CHECK(strcmp(gpu_unlock_error_reason(-EALREADY), "already unlocked") == 0);
+	CHECK(strcmp(gpu_unlock_error_reason(-1234), "error") == 0);
+}
+
+/* The three states a reader can see, and the truncation contract: never
+ * write past size, always NUL-terminate, return the bytes written.
+ */
+static void test_status_head(void)
+{
+	char buf[256];
+	size_t n;
+
+	n = gpu_unlock_status_head(buf, sizeof(buf), NULL, 0, 0);
+	CHECK(strstr(buf, "status: disabled") != NULL);
+	CHECK(strstr(buf, "reason: targets parameter not set") != NULL);
+	CHECK_EQ(n, strlen(buf));
+
+	n = gpu_unlock_status_head(buf, sizeof(buf), "", 0, 0);
+	CHECK(strstr(buf, "status: disabled") != NULL);
+
+	gpu_unlock_status_head(buf, sizeof(buf), "all", 0, 0);
+	CHECK(strstr(buf, "status: idle") != NULL);
+	CHECK(strstr(buf, "targets: all") != NULL);
+
+	gpu_unlock_status_head(buf, sizeof(buf), "all", 2, 2);
+	CHECK(strstr(buf, "status: patched") != NULL);
+	CHECK(strstr(buf, "cards: 2/2 unlocked") != NULL);
+
+	gpu_unlock_status_head(buf, sizeof(buf), "all", 2, 1);
+	CHECK(strstr(buf, "status: partial") != NULL);
+	CHECK(strstr(buf, "cards: 1/2 unlocked") != NULL);
+
+	gpu_unlock_status_head(buf, sizeof(buf), "all", 1, 0);
+	CHECK(strstr(buf, "status: failed") != NULL);
+
+	/* truncated: no overflow, terminated, and it stops growing */
+	{
+		char small[32];
+
+		memset(small, 0x7f, sizeof(small));
+		n = gpu_unlock_status_head(small, 16, "all", 3, 3);
+		CHECK(n <= 15);
+		CHECK_EQ(small[n], '\0');
+		CHECK_EQ(small[16], 0x7f);	/* canary untouched */
+	}
+}
+
+static void test_status_card(void)
+{
+	const struct gpu_unlock_status_card ok = {
+		.pci_name = "0000:01:00.0", .family = "GA102/GA103/GA104/GA106/GA107",
+		.driver = "nvidia", .vendor = 0x10de, .device = 0x2208,
+		.unlocked = true, .error = 0,
+	};
+	const struct gpu_unlock_status_card bad = {
+		.pci_name = "0000:02:00.0", .family = "GA102/GA103/GA104/GA106/GA107",
+		.driver = "none", .vendor = 0x10de, .device = 0x2488,
+		.unlocked = false, .error = -EBUSY,
+	};
+	char buf[256];
+	size_t n;
+
+	n = gpu_unlock_status_card(buf, sizeof(buf), 0, &ok);
+	CHECK(strstr(buf, "0000:01:00.0: patched") != NULL);
+	CHECK(strstr(buf, "10de:2208") != NULL);
+	CHECK(strstr(buf, "driver: nvidia") != NULL);
+	CHECK_EQ(n, strlen(buf));
+
+	n = gpu_unlock_status_card(buf, sizeof(buf), 0, &bad);
+	CHECK(strstr(buf, "0000:02:00.0: failed (-16: driver already bound") != NULL);
+	CHECK(strstr(buf, "driver: none") != NULL);
+	CHECK_EQ(n, strlen(buf));
+
+	/* appending two lines keeps both */
+	n = gpu_unlock_status_card(buf, sizeof(buf), 0, &ok);
+	n = gpu_unlock_status_card(buf, sizeof(buf), n, &bad);
+	CHECK(strstr(buf, "patched") != NULL);
+	CHECK(strstr(buf, "failed") != NULL);
+	CHECK_EQ(n, strlen(buf));
+}
+
 int main(void)
 {
 	test_cards_are_ampere_only();
@@ -429,6 +556,10 @@ int main(void)
 	test_elf_section();
 	test_gfw_assess();
 	test_vbios_rejects_garbage();
+	test_ampere_device_ids();
+	test_error_reason();
+	test_status_head();
+	test_status_card();
 
 	if (failures) {
 		fprintf(stderr, "%u of %u checks failed\n", failures, checks);

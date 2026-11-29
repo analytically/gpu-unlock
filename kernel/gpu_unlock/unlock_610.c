@@ -6,7 +6,15 @@
  * suspend it runs again on the card nvidia has suspended, before nvidia resumes it.
  */
 #include <linux/version.h>
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+/* RHEL backports the 6.0 aperture helpers into 5.14-based kernels, so a
+ * LINUX_VERSION_CODE test is unreliable. linux/aperture.h only exists where
+ * the new API is (upstream >= 6.0 or a distro backport). */
+#if defined(__has_include)
+#if __has_include(<linux/aperture.h>)
+#define GU_HAVE_APERTURE 1
+#endif
+#endif
+#ifdef GU_HAVE_APERTURE
 #include <linux/aperture.h>
 #else
 #include <linux/fb.h>
@@ -70,6 +78,7 @@ struct unlock_transaction_work {
 	unsigned int attempt;
 	u32 frts_lo, frts_hi;
 	bool frts_saved, invocation_halted;
+	bool flr_attempted;
 	bool firmware_started;
 	bool retained;
 	bool error_reported;
@@ -1386,22 +1395,29 @@ static int wait_post_flr_gfw(struct unlock_transaction_work *work)
 	return GU_RESULT(ret);
 }
 
-static int unlock_transaction_reset(struct unlock_transaction_work *work)
+/* contain: the transaction already failed after firmware started. Run the same
+ * FLR and post-FLR checks a success runs, with the selectors allowed to hold
+ * any value, so the card reaches the stock driver at stock speed instead of
+ * being retained until power off. Any failed check leaves it retained.
+ */
+static int unlock_transaction_reset(struct unlock_transaction_work *work, bool contain)
 {
 	u32 identity, bar, lo, hi, ss0, ss1, plm, chip, cpuctl;
 	u16 command, pending;
 	unsigned int i;
 	int ret;
 
-	if (work->state != GU_STOCK)
+	if (work->state != GU_STOCK && !(contain && work->state == GU_ALLOCATED))
 		return GU_RESULT(-EPROTO);
-	if (read_bar(work, work->card->family->feat_ss0, &ss0) || ss0 == ~0u ||
-	    read_bar(work, work->card->family->feat_ss1, &ss1) || ss1 == ~0u)
-		return GU_RESULT(-ENODEV);
-	dev_dbg(&work->pdev->dev, "pre-FLR selectors: ss0=%#x expected=%#x ss1=%#x expected=%#x\n",
-		ss0, GU_SS0_UNLOCK, ss1, GU_SS1_UNLOCK);
-	if (ss0 != GU_SS0_UNLOCK || ss1 != GU_SS1_UNLOCK)
-		return GU_RESULT(-EIO);
+	if (!contain) {
+		if (read_bar(work, work->card->family->feat_ss0, &ss0) || ss0 == ~0u ||
+		    read_bar(work, work->card->family->feat_ss1, &ss1) || ss1 == ~0u)
+			return GU_RESULT(-ENODEV);
+		dev_dbg(&work->pdev->dev, "pre-FLR selectors: ss0=%#x expected=%#x ss1=%#x expected=%#x\n",
+			ss0, GU_SS0_UNLOCK, ss1, GU_SS1_UNLOCK);
+		if (ss0 != GU_SS0_UNLOCK || ss1 != GU_SS1_UNLOCK)
+			return GU_RESULT(-EIO);
+	}
 	pci_clear_master(work->pdev);
 	work->master = false;
 	if (diag_pci_word(work, false, PCI_COMMAND, &command) ||
@@ -1420,7 +1436,7 @@ static int unlock_transaction_reset(struct unlock_transaction_work *work)
 	 * does nothing on a card without one. After resume nvidia-drm already has.
 	 */
 	if (!work->resume) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+#ifdef GU_HAVE_APERTURE
 		ret = aperture_remove_conflicting_pci_devices(work->pdev, "gpu_unlock");
 #else
 		/* Before 6.0 the fbdev helper does the same. */
@@ -1430,6 +1446,7 @@ static int unlock_transaction_reset(struct unlock_transaction_work *work)
 			return GU_RESULT(ret);
 	}
 	dev_dbg(&work->pdev->dev, "PCIe FLR begin: BME=0 DMA retained, chip=%#x\n", chip);
+	work->flr_attempted = true;
 	ret = pcie_flr(work->pdev);
 	dev_dbg(&work->pdev->dev, "PCIe FLR returned: result=%d\n", ret);
 	if (ret)
@@ -1489,6 +1506,12 @@ static int unlock_transaction_reset(struct unlock_transaction_work *work)
 		return GU_RESULT(-EBUSY);
 	}
 	work->state = GU_QUIESCED;
+	if (contain) {
+		dev_info(&work->pdev->dev,
+			 "gpu_unlock: stage=contain post_wpr2=%#x:%#x ss0=%#x ss1=%#x plm=%#x; card handed back at stock speed\n",
+			 lo, hi, ss0, ss1, plm);
+		return 0;
+	}
 	if (ss0 != GU_SS0_UNLOCK || ss1 != GU_SS1_UNLOCK)
 		return GU_RESULT(-EIO);
 	dev_info(&work->pdev->dev,
@@ -1566,10 +1589,15 @@ int gpu_unlock_610_unlock(const struct gu_device *device, const struct gpu_unloc
 	if (!ret)
 		ret = run_host_writes(work, &work->card->family->host);
 	if (!ret)
-		ret = unlock_transaction_reset(work);
+		ret = unlock_transaction_reset(work, false);
 	/* Never leave the V67 signature published for a later stock boot. */
 	if (ret && (work->state == GU_PUBLISHED || work->state == GU_ACTIVE))
 		restore_stock_signature(work);
+	/* A failure after firmware started would otherwise keep the card until
+	 * power off. Try the containment FLR a success runs, once. */
+	if (ret && work->firmware_started && !work->flr_attempted &&
+	    (work->state == GU_STOCK || work->state == GU_ALLOCATED))
+		unlock_transaction_reset(work, true);
 	work->error_reported = false;
 	cleanup = unlock_transaction_unwind(work);
 	if (!ret)

@@ -8,7 +8,7 @@ CFLAGS ?= -O1 -g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter
 # The module sources are kernel code: no -Wextra field-initialiser pedantry.
 MODCFLAGS ?= -O1 -g -std=gnu11 -Wall -Werror -Wno-missing-field-initializers
 BUILD := build
-MODULES := layout_610 payload gfw_eval prep_610 vbios_610 recipes
+MODULES := layout_610 payload gfw_eval prep_610 vbios_610 recipes status
 
 .PHONY: all check clean
 all: $(BUILD)/test
@@ -27,6 +27,7 @@ $(BUILD):
 
 check: all
 	./$(BUILD)/test
+	python3 -m unittest discover -p 'test_*.py' -v
 
 clean:
 	rm -rf $(BUILD)

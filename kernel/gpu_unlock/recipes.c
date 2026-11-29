@@ -101,7 +101,7 @@ static const struct gu_fw_desc ga10x_fw = {
 };
 
 static const struct gu_family ga10x = {
-	.name = "GA102/GA103/GA104/GA106",
+	.name = "GA102/GA103/GA104/GA106/GA107",
 	.privileged = GU_WRITE_TABLE(ga10x_plm),
 	.host = GU_WRITE_TABLE(selectors),
 	.fw = &ga10x_fw,
@@ -115,6 +115,7 @@ static const struct gu_family ga10x = {
 #define GA103(id) { id, 0x173, &ga10x }
 #define GA104(id) { id, 0x174, &ga10x }
 #define GA106(id) { id, 0x176, &ga10x }
+#define GA107(id) { id, 0x177, &ga10x }
 
 static const struct gu_card cards[] = {
 	/* GA102/GA103/GA104/GA106: RTX 30 series */
@@ -136,6 +137,22 @@ static const struct gu_card cards[] = {
 	GA106(0x2501), GA106(0x2503), GA106(0x2504), GA106(0x2505),
 	GA106(0x2507), GA106(0x2508), GA106(0x2509), GA106(0x252f),
 	GA106(0x2544),
+
+	/* GA106 mobile: RTX 3060 Laptop. */
+	GA106(0x2520), GA106(0x2560),
+
+	/* GA107: RTX 2050, RTX 3050 and their laptop parts. The chip id is
+	 * hardware-confirmed for 0x25ed (RTX 2050, PR #357) and 0x25a5 (RTX 3050
+	 * Mobile, PR #222); the rest come from the same family's ID list. */
+	GA107(0x2582),
+	GA107(0x25a0), GA107(0x25a2), GA107(0x25a4), GA107(0x25a5),
+	GA107(0x25a6), GA107(0x25a7), GA107(0x25a9), GA107(0x25aa),
+	GA107(0x25ab), GA107(0x25ac), GA107(0x25ad), GA107(0x25af),
+	GA107(0x25b6), GA107(0x25b8), GA107(0x25b9), GA107(0x25ba),
+	GA107(0x25bb), GA107(0x25bc), GA107(0x25bd), GA107(0x25be),
+	GA107(0x25bf), GA107(0x25e0), GA107(0x25e2), GA107(0x25e5),
+	GA107(0x25ec), GA107(0x25ed),
+	GA107(0x25f9), GA107(0x25fa), GA107(0x25fb),
 };
 
 const struct gu_card *gu_card_find(u16 device)

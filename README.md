@@ -111,7 +111,7 @@ Put `KERNEL_CMDLINE[default]+=" gpu_unlock.targets=all"` in a drop-in under
 # FAQ
 
 - Q: Do you have a website/coin/installer?  
-A: No this is the one and only OG source for gpu-unlock. Crypto, websites, installers and what else is not associated with this project or the developer in any way shape or form. 
+A: No. The upstream project is [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock) and this repository is its Ampere-only fork. Crypto, websites, third-party installers and the like are not associated with this project or its developers in any way. 
 - Q: Does this depend on a specific driver version? I see `610.43.03` is pinned.  
 A: No the driver is only fetched to extract firmware this unlock depends on    
 - Q: What about Windows?  
@@ -128,7 +128,7 @@ A: Please consider [donating](#support-me) so I can purchase more GPUs <3
 
 ## Local build
 
-Every build downloads the NVIDIA/CachyOS inputs over HTTPS and generates
+Every build downloads the pinned NVIDIA inputs over HTTPS and generates
 firmware only in the build directory and the binary package. All three formats install through the same `make install-*`
 targets. Packages are built from the working tree, uncommitted changes included.
 
@@ -247,9 +247,10 @@ If the firmware on a card never stops, the module logs it and keeps the DMA
 buffers that firmware may still use until the next power off. Power off
 before trying again.
 
-The kernel module and local packaging are GPL-2.0-only. The generated buffer
-derives from the pinned CMP reference; NVIDIA firmware remains under its own
-terms. See `firmware/NOTICE.md` and `licenses/` for attribution and notices.
+The kernel module and local packaging are GPL-2.0-only. The V67 call-table
+payload is source code in `kernel/gpu_unlock/recipes.c`; NVIDIA firmware
+remains under its own terms. See `firmware/NOTICE.md` and `licenses/` for
+attribution and notices.
 
 # Support me
 

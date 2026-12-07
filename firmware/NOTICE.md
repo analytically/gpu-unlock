@@ -1,10 +1,10 @@
 # Firmware provenance and distribution scope
 
-`gsp_ga10x.bin` is extracted byte-for-byte from the NVIDIA 610.43.03 package by
-`extract_gsp.py`. The Booter and GSP boot images
+`gsp_ga10x.bin` is extracted byte-for-byte from the pinned NVIDIA 610.43.03
+driver installer by `extract_gsp.py`. The Booter and GSP boot images
 are decoded unchanged from the pinned 610.43.03 source archive. The extraction
-also preserves that package's complete `usr/share/licenses/nvidia-utils/LICENSE`
-as `NVIDIA-LICENSE`. It is installed with the firmware package.
+also preserves the installer's complete `LICENSE` file as `NVIDIA-LICENSE`. It
+is installed with the firmware package.
 
 The source archive's open-module licensing does **not** license NVIDIA firmware.
 The binary package contains the NVIDIA Driver License Agreement. Its section
@@ -27,11 +27,6 @@ NVIDIA source files inspected during the loader audit carry their own MIT
 copyright notices. The minimum helper's metadata layout and Falcon operations
 follow those source contracts; `licenses/NVIDIA-MIT.txt` preserves the notice.
 The inspected EFI reference's notice is in `licenses/CMP40HX-MIT.txt`.
-The payload reference targets GA100 CMP 170HX. It does not establish GA10x
-firmware acceptance, standalone multiwrite, final FLR retention or stock-driver
-handover. Those require the Stage 1 hardware experiments.
 
-The Linux loading geometry, register sequence and success gates are ported from
+The Linux loading geometry, register sequence and success gates build on
 [elias-gaeros/gpu-unlock's RTX 4090 work](https://github.com/elias-gaeros/gpu-unlock/blob/rtx4090/rtx4090-register-report.md).
-That report records one successful RTX 4090 production-booter transaction.
-A hardware repeat of the refactored path is still needed.

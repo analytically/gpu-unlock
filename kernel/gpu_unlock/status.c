@@ -35,6 +35,8 @@ const char *gpu_unlock_error_reason(int error)
 		return "already unlocked";
 	case -ERANGE:
 		return "register out of range";
+	case -ENXIO:
+		return "not bound to nvidia";
 	default:
 		return "error";
 	}
@@ -74,15 +76,16 @@ size_t gpu_unlock_status_head(char *buf, size_t size, const char *targets,
 		return append(buf, size, len, "reason: targets parameter not set\n");
 	}
 	if (!cards) {
-		snprintf(line, sizeof(line), "status: idle\ntargets: %s\n", targets);
-		len = append(buf, size, len, line);
-		return append(buf, size, len, "reason: no matching supported cards found\n");
+		len = append(buf, size, len, "status: idle\ntargets: ");
+		len = append(buf, size, len, targets);
+		return append(buf, size, len, "\nreason: no matching supported cards found\n");
 	}
 	snprintf(line, sizeof(line), "status: %s\n",
 		 unlocked == cards ? "patched" : unlocked ? "partial" : "failed");
 	len = append(buf, size, len, line);
-	snprintf(line, sizeof(line), "targets: %s\n", targets);
-	len = append(buf, size, len, line);
+	len = append(buf, size, len, "targets: ");
+	len = append(buf, size, len, targets);
+	len = append(buf, size, len, "\n");
 	snprintf(line, sizeof(line), "cards: %u/%u unlocked\n", unlocked, cards);
 	return append(buf, size, len, line);
 }
@@ -92,7 +95,9 @@ size_t gpu_unlock_status_card(char *buf, size_t size, size_t len,
 {
 	char line[192];
 
-	if (!buf || !size || !card)
+	if (!buf || !size)
+		return 0;
+	if (!card)
 		return len < size ? len : size - 1;
 	if (card->unlocked)
 		snprintf(line, sizeof(line), "%s: patched (%s, %04x:%04x, driver: %s)\n",

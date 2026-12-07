@@ -256,7 +256,7 @@ static void gu_snapshot(struct unlock_transaction_work *work, const char *functi
 	u32 feat = 0, wpr_cfg = 0, wpr = 0, lock = 0, ss0 = 0, ss1 = 0;
 	u16 command = 0xffff, devsta = 0xffff;
 	u64 start = 0, end = 0;
-	u32 dma_now = 0, coherent_now = 0;
+	u64 dma_now = 0, coherent_now = 0;
 
 	if (work->card && work->card->family)
 		family = work->card->family->name;
@@ -274,8 +274,8 @@ static void gu_snapshot(struct unlock_transaction_work *work, const char *functi
 	diag_pci_word(work, false, PCI_COMMAND, &command);
 	diag_pci_word(work, true, PCI_EXP_DEVSTA, &devsta);
 	if (work->streaming_ptr)
-		dma_now = (u32)*work->streaming_ptr;
-	coherent_now = (u32)work->pdev->dev.coherent_dma_mask;
+		dma_now = *work->streaming_ptr;
+	coherent_now = work->pdev->dev.coherent_dma_mask;
 	start = (u64)(b.wpr_lo >> 4) << 12;
 	end = ((u64)(b.wpr_hi >> 4) << 12) + GU_WPR2_ALIGN;
 
@@ -304,10 +304,11 @@ static void gu_snapshot(struct unlock_transaction_work *work, const char *functi
 		work->bars[2], work->bars[3], work->bars[4], work->bars[5],
 		last_pci_cap, last_pci_off, last_pci_val, last_pci_err);
 	dev_err(&work->pdev->dev,
-		"gpu_unlock: resources retained=%u pages=%u/%u dma_saved=%#llx/%#llx dma_now=%#x/%#x firmware_started=%u master=%u quiesced=%u\n",
+		"gpu_unlock: resources retained=%u pages=%u/%u dma_saved=%#llx/%#llx dma_now=%#llx/%#llx firmware_started=%u master=%u quiesced=%u\n",
 		work->retained, work->pages_allocated, work->page_count,
 		(unsigned long long)work->streaming_before,
-		(unsigned long long)work->coherent_before, dma_now, coherent_now,
+		(unsigned long long)work->coherent_before,
+		(unsigned long long)dma_now, (unsigned long long)coherent_now,
 		work->firmware_started, work->master, work->state == GU_QUIESCED);
 }
 
@@ -375,8 +376,9 @@ static int unlock_transaction_unwind(struct unlock_transaction_work *work)
 		work->master = false;
 		work->retained = true;
 		ret = diag_pci_word(work, false, PCI_COMMAND, &now);
-		dev_err(&work->pdev->dev, "handover refused: incomplete transaction; BME_off=%u command=%#x config_result=%d; BAR ownership and DMA buffers retained until power off\n",
-			!ret && now != 0xffff && !(now & PCI_COMMAND_MASTER), now, ret);
+		dev_err(&work->pdev->dev, "handover refused: incomplete transaction; BME_off=%u command=%#x config_result=%d; %s retained until power off\n",
+			!ret && now != 0xffff && !(now & PCI_COMMAND_MASTER), now, ret,
+			work->resume ? "DMA buffers" : "BAR ownership and DMA buffers");
 		return GU_RESULT(-EBUSY);
 	}
 	if (work->master) {
@@ -665,11 +667,11 @@ static int unlock_transaction_claim(struct unlock_transaction_work *work)
 	ret = pci_save_state(work->pdev);
 	if (ret)
 		return GU_RESULT(ret);
-	if (work->bar)
-		return 0;
-	work->bar = pci_iomap(work->pdev, 0, 0);
-	if (!work->bar)
-		return GU_RESULT(-ENOMEM);
+	if (!work->bar) {
+		work->bar = pci_iomap(work->pdev, 0, 0);
+		if (!work->bar)
+			return GU_RESULT(-ENOMEM);
+	}
 	dev_info(&work->pdev->dev,
 		 "gpu_unlock: stage=claim device=%#x family=%s cmd=%#x original=%#x bar_len=%#llx region=%u enabled=%u master=%u\n",
 		 work->pdev->device, work->card->family->name, command,
@@ -1016,21 +1018,7 @@ static int unlock_transaction_boot(struct unlock_transaction_work *work)
 	work->invocation_halted = !!(ctl & 16);
 	fresh = launch.reset_asserted && launch.reset_released &&
 		launch.reloaded && launch.started && work->invocation_halted;
-	/* The V67 exit returns the input metadata pointer in the mailboxes; the
-	 * descriptor records that because it is a payload property, not a Booter
-	 * or hardware convention. Payloads without that evidence are accepted on
-	 * the generic halt/RESET_PLM predicate and their mailboxes are logged. */
 	cleanup_complete = fresh && (reset_plm & 0xff) == 0xff;
-	if (cleanup_complete &&
-	    work->payload->completion == GU_PAYLOAD_HALT_RESET_PLM_ECHO)
-		cleanup_complete = mailbox0 == lower_32_bits(work->meta.dma) &&
-			mailbox1 == upper_32_bits(work->meta.dma);
-	if (cleanup_complete &&
-	    work->payload->completion == GU_PAYLOAD_HALT_RESET_PLM_MARKER)
-		cleanup_complete = mailbox0 == work->payload->marker;
-	if (cleanup_complete &&
-	    work->payload->completion == GU_PAYLOAD_HALT_RESET_PLM_ZERO)
-		cleanup_complete = mailbox0 == 0;
 	dev_dbg(&work->pdev->dev,
 		 "invocation: index=%zu attempt=%u reset=%u/%u reload=%u start=%u cpuctl=%#x engine=%#x reset_plm@%#x=%#x mailbox=%#x:%#x acr=%#x csberr=%#x fhstate=%#x wpr2=%#x:%#x plm_feat=%#x plm_wpr_cfg=%#x fresh=%u cleanup_observed=%u result=%d\n",
 		 work->write_index, work->attempt, launch.reset_asserted,
@@ -1171,7 +1159,8 @@ static int run_privileged_writes(struct unlock_transaction_work *work,
 		matched = false;
 		work->write_index = i;
 		for (work->attempt = 1; work->attempt <= 2; work->attempt++) {
-			u32 before, lo = 0, hi = 0, ctl = 0, engine = 0;
+			u32 before[GU_PAYLOAD_MAX_WRITES] = { 0 };
+			u32 lo = 0, hi = 0, ctl = 0, engine = 0;
 			struct gu_boot_state st;
 
 			work->error_reported = false;
@@ -1193,9 +1182,15 @@ static int run_privileged_writes(struct unlock_transaction_work *work,
 			}
 			/* CPUCTL is diagnostic only: after FWSEC, GA102 SEC2 CPUCTL reads
 			 * 0xbadf5620 until the launch resets the engine. */
-			if (read_bar(work, entry->addr, &before) ||
-			    (before & 0xffff0000u) == 0xbadf0000u ||
-			    read_bar(work, GU_SEC2_BASE + GU_FALCON_CPUCTL_OFFSET, &ctl) ||
+			for (j = 0; j < count; j++) {
+				if (read_bar(work, batch[j].addr, &before[j]) ||
+				    (before[j] & 0xffff0000u) == 0xbadf0000u) {
+					work->target_addr = batch[j].addr;
+					work->target_value = batch[j].value;
+					return table_failure(work, "prelaunch", &batch[j], after, -ENODEV);
+				}
+			}
+			if (read_bar(work, GU_SEC2_BASE + GU_FALCON_CPUCTL_OFFSET, &ctl) ||
 			    read_bar(work, GU_SEC2_BASE + GU_FALCON_ENGINE_OFFSET, &engine) || inaccessible(engine))
 				return table_failure(work, "prelaunch", entry, after, -ENODEV);
 			read_bar(work, GU_WPR2_ADDR_LO_OFFSET, &lo);
@@ -1204,7 +1199,7 @@ static int run_privileged_writes(struct unlock_transaction_work *work,
 			dev_dbg(&work->pdev->dev,
 				 "prelaunch: index=%zu/%zu count=%zu attempt=%u target=%#x value=%#x before=%#x cpuctl=%#x engine=%#x reset_plm=%#x wpr2=%#x:%#x fhstate=%#x\n",
 				 i, table->count, count, work->attempt, entry->addr, entry->value,
-				 before, ctl, engine, st.reset_plm, lo, hi, st.fhstate);
+				 before[0], ctl, engine, st.reset_plm, lo, hi, st.fhstate);
 			ret = gu_payload_build(work->payload, work->buffer.cpu, batch,
 					       per_launch);
 			if (ret)
@@ -1228,7 +1223,6 @@ static int run_privileged_writes(struct unlock_transaction_work *work,
 			matched = true;
 			for (j = 0; j < count; j++) {
 				const struct gu_reg_write *written = &table->entries[i + j];
-				u32 expected = written->expect ? written->expect : written->value;
 				u32 observed = 0;
 
 				if (read_bar(work, written->addr, &observed) ||
@@ -1238,14 +1232,7 @@ static int run_privileged_writes(struct unlock_transaction_work *work,
 					return table_failure(work, "result-inaccessible",
 							     written, observed, -ENODEV);
 				}
-				if (observed != expected) {
-					if (written->optional) {
-						dev_info(&work->pdev->dev,
-							 "gpu_unlock: optional write %zu/%zu target=%#x wrote=%#x expected=%#x observed=%#x\n",
-							 i + j + 1, table->count, written->addr,
-							 written->value, expected, observed);
-						continue;
-					}
+				if (observed != written->value) {
 					matched = false;
 					after = observed;
 					work->target_addr = written->addr;
@@ -1256,7 +1243,7 @@ static int run_privileged_writes(struct unlock_transaction_work *work,
 				dev_info(&work->pdev->dev,
 					 "gpu_unlock: pass=%zu/%zu attempt=%u target=%#x value=%#x before=%#x after=%#x wpr2=%#x:%#x reset_plm=%#x mbox=%#x:%#x ret=0\n",
 					 i + j + 1, table->count, work->attempt, written->addr,
-					 written->value, before, observed, lo, hi,
+					 written->value, before[j], observed, lo, hi,
 					 st.reset_plm, st.mailbox1, st.mailbox0);
 			}
 			dev_dbg(&work->pdev->dev,
@@ -1576,7 +1563,7 @@ int gpu_unlock_610_unlock(const struct gu_device *device, const struct gpu_unloc
 		ret = unlock_transaction_layout(work);
 	if (!ret)
 		ret = unlock_transaction_dma(work);
-	if (!ret)
+	if (!ret && !resume)
 		ret = unlock_transaction_gfw(work);
 	if (!ret)
 		ret = unlock_transaction_fwsec(work);
@@ -1596,8 +1583,12 @@ int gpu_unlock_610_unlock(const struct gu_device *device, const struct gpu_unloc
 	/* A failure after firmware started would otherwise keep the card until
 	 * power off. Try the containment FLR a success runs, once. */
 	if (ret && work->firmware_started && !work->flr_attempted &&
-	    (work->state == GU_STOCK || work->state == GU_ALLOCATED))
-		unlock_transaction_reset(work, true);
+	    (work->state == GU_STOCK || work->state == GU_ALLOCATED)) {
+		int contain = unlock_transaction_reset(work, true);
+
+		if (contain)
+			dev_err(&pdev->dev, "gpu_unlock: containment FLR failed (%d)\n", contain);
+	}
 	work->error_reported = false;
 	cleanup = unlock_transaction_unwind(work);
 	if (!ret)

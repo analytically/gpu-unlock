@@ -59,8 +59,7 @@ static int validate_booter(const struct firmware *fw, struct gpu_unlock_booter_h
 	    image_size != expect->image_size ||
 	    fw->size != 72u + image_size + sig_bytes)
 		return GU_DIAG(-EINVAL);
-	/* Keep the signed GA100, GA10x, AD10x and TU10x production geometries
-	 * distinct. */
+	/* Verify the signed GA10x production Booter geometry. */
 	if (hdr.ucode_id != expect->ucode_id || hdr.engine_id != 1 ||
 	    hdr.num_sigs != expect->num_sigs ||
 	    sig_bytes != expect->sig_bytes || hdr.os_code_off != 0 ||

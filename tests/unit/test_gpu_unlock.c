@@ -87,29 +87,28 @@ static void test_cards_are_ampere_only(void)
 	CHECK(gu_card_find(0xffff) == NULL);
 }
 
-/* Ampere device IDs taken from the upstream PRs: GA107 (0x177) from #231,
- * #245, #357, #327 and #222, and the GA106 mobile IDs from #313/#329/#340.
- * 0x25ed and 0x25a5 are the two with a hardware-confirmed chip ID.
- */
+/* Consumer Ampere device IDs: GA107 (0x177) and GA106 mobile (0x176).
+ * Professional/datacenter GA107GL/GLM IDs must stay excluded. */
 static void test_ampere_device_ids(void)
 {
 	static const struct { u16 id; u32 chip; const char *note; } ids[] = {
 		{ 0x2582, 0x177, "RTX 3050 8GB" },
+		{ 0x2583, 0x177, "RTX 3050 4GB" },
+		{ 0x2584, 0x177, "RTX 3050 6GB" },
 		{ 0x25a0, 0x177, "GA107" }, { 0x25a2, 0x177, "GA107" },
-		{ 0x25a5, 0x177, "RTX 3050 Mobile" }, { 0x25a6, 0x177, "GA107" },
-		{ 0x25a7, 0x177, "GA107" }, { 0x25a9, 0x177, "GA107" },
-		{ 0x25aa, 0x177, "GA107" }, { 0x25ab, 0x177, "GA107" },
-		{ 0x25ac, 0x177, "GA107" }, { 0x25ad, 0x177, "GA107" },
-		{ 0x25af, 0x177, "GA107" }, { 0x25b6, 0x177, "GA107" },
-		{ 0x25b8, 0x177, "GA107" }, { 0x25b9, 0x177, "GA107" },
-		{ 0x25ba, 0x177, "GA107" }, { 0x25bb, 0x177, "GA107" },
-		{ 0x25bc, 0x177, "GA107" }, { 0x25bd, 0x177, "GA107" },
-		{ 0x25be, 0x177, "GA107" }, { 0x25bf, 0x177, "GA107" },
+		{ 0x25a4, 0x177, "GA107" }, { 0x25a5, 0x177, "RTX 3050 Mobile" },
+		{ 0x25a6, 0x177, "GA107" }, { 0x25a7, 0x177, "GA107" },
+		{ 0x25a9, 0x177, "GA107" }, { 0x25aa, 0x177, "GA107" },
+		{ 0x25ab, 0x177, "GA107" }, { 0x25ac, 0x177, "GA107" },
+		{ 0x25ad, 0x177, "GA107" }, { 0x25af, 0x177, "GA107" },
 		{ 0x25e0, 0x177, "GA107" }, { 0x25e2, 0x177, "GA107" },
 		{ 0x25e5, 0x177, "GA107" }, { 0x25ec, 0x177, "RTX 3050 6GB Laptop" },
-		{ 0x25ed, 0x177, "RTX 2050" }, { 0x25f9, 0x177, "GA107" },
-		{ 0x25fa, 0x177, "GA107" }, { 0x25fb, 0x177, "GA107" },
+		{ 0x25ed, 0x177, "RTX 2050" },
 		{ 0x2520, 0x176, "RTX 3060 Laptop" }, { 0x2560, 0x176, "RTX 3060 Laptop" },
+	};
+	static const u16 excluded_pro[] = {
+		0x25b6, 0x25b8, 0x25b9, 0x25ba, 0x25bb, 0x25bc, 0x25bd, 0x25be, 0x25bf,
+		0x25f9, 0x25fa, 0x25fb,
 	};
 	unsigned int i;
 
@@ -124,6 +123,8 @@ static void test_ampere_device_ids(void)
 				card ? card->chip : 0, ids[i].chip);
 		}
 	}
+	for (i = 0; i < ARRAY_SIZE(excluded_pro); i++)
+		CHECK(gu_card_find(excluded_pro[i]) == NULL);
 }
 
 /* The GA102 recipe is the audit result: two privileged PLM writes, then the two
@@ -234,6 +235,17 @@ static void test_layout_ga102(void)
 	CHECK_EQ(get64(meta + 160), in.frts_size);
 	CHECK_EQ(get64(meta + 168), out.wpr_end);
 	CHECK_EQ(get64(meta + 192), in.usable_fb - in.vga_base);
+
+	/* mmu_lock constrains reserved_top only when valid and below vga_base. */
+	in.mmu_lock_valid = true;
+	in.mmu_lock_low = fb - (4ull << 20);
+	CHECK_EQ(gpu_unlock_layout(&in, &want), 0);
+	CHECK_EQ(want.reserved_top, in.mmu_lock_low);
+	CHECK_EQ(want.wpr_end, in.mmu_lock_low);
+	in.mmu_lock_low = fb - (512ull << 10);
+	CHECK_EQ(gpu_unlock_layout(&in, &want), 0);
+	CHECK_EQ(want.reserved_top, in.vga_base);
+	in.mmu_lock_valid = false;
 
 	/* A request that cannot fit is rejected, never clamped. */
 	want = out;
@@ -443,6 +455,177 @@ static void test_gfw_assess(void)
 	CHECK(!gpu_unlock_pmcsr_d0(0x3));
 }
 
+static void test_payload_build(void)
+{
+	const struct gu_card *card = gu_card_find(0x2208);
+	const struct gu_payload *p;
+	static u8 img[0xfa00];
+	static const struct gu_reg_write writes[6] = {
+		{ 0x001fa7ccu, 0xfffff0ffu },
+		{ 0x00823804u, 0xffffffffu },
+		{ 0x00823804u, 0x11111111u },
+		{ 0x00823804u, 0x22222222u },
+		{ 0x00823804u, 0x33333333u },
+		{ 0x00823804u, 0x44444444u },
+	};
+	size_t i;
+
+	CHECK(card != NULL);
+	if (!card)
+		return;
+	p = card->family->booter->payload;
+	CHECK_EQ(gu_payload_build(p, img, NULL, 0), 0);
+	CHECK_EQ(get32(img + 0), p->fill);
+	CHECK_EQ(get32(img + 0x1100), 0x00000007u);
+	CHECK_EQ(get32(img + 0xf950), 0x00001110u);
+	CHECK_EQ(get32(img + 0xf9f4), 0x000081eeu);
+
+	CHECK_EQ(gu_payload_build(p, img, writes, 6), 0);
+	for (i = 0; i < 6; i++) {
+		CHECK_EQ(get32(img + p->slots[i].value_off), writes[i].value);
+		CHECK_EQ(get32(img + p->slots[i].address_off), writes[i].addr);
+	}
+	CHECK_EQ(gu_payload_build(p, NULL, writes, 6), -EINVAL);
+	CHECK_EQ(gu_payload_build(p, img, writes, 7), -EINVAL);
+	CHECK_EQ(gu_payload_build(p, img, NULL, 1), -EINVAL);
+}
+
+static void test_radix_page_and_dma_cmd(void)
+{
+	u8 page[GU_RADIX_PAGE];
+	const u64 children[3] = { 0x100000ull, 0x200000ull, 0x300000ull };
+	const u64 unaligned[1] = { 0x100001ull };
+
+	memset(page, 0x55, sizeof(page));
+	CHECK_EQ(gpu_unlock_radix_page(page, children, 3), 0);
+	CHECK_EQ(get64(page + 0), children[0]);
+	CHECK_EQ(get64(page + 8), children[1]);
+	CHECK_EQ(get64(page + 16), children[2]);
+	CHECK_EQ(get64(page + 24), 0);
+	CHECK_EQ(gpu_unlock_radix_page(page, unaligned, 1), -EINVAL);
+	CHECK_EQ(gpu_unlock_radix_page(page, children, 0), -EINVAL);
+	CHECK_EQ(gpu_unlock_radix_page(page, children, GU_RADIX_PAGE / 8 + 1), -EINVAL);
+	CHECK_EQ(gpu_unlock_radix_page(NULL, children, 1), -EINVAL);
+
+	CHECK_EQ(gpu_unlock_dma_cmd(false, false), 6u << 8);
+	CHECK_EQ(gpu_unlock_dma_cmd(true, false), (6u << 8) | (1u << 4));
+	CHECK_EQ(gpu_unlock_dma_cmd(true, true), (6u << 8) | (1u << 4) | (1u << 2));
+}
+
+static void test_vbios_fwsec_and_patch(void)
+{
+	/* Synthetic NVGI v3 container -> PCI ROM -> BIT -> ucode table ->
+	 * v3 FWSEC descriptor + 1 signature + 256B IMEM + 256B DMEM (mapper). */
+	static u8 rom[0x2000];
+	struct gpu_unlock_fwsec fw;
+	const u32 nvgi_image = 0x1200;
+	const u32 bit_off = 0x40;
+	const u32 tok_ptr = 0x80;
+	const u32 ucode_off = 0x90;
+	const u32 desc_off = 0x100;
+	const u32 desc_size = 44 + 384;
+	const u32 img_off = desc_off + desc_size;
+	u8 sum = 0;
+	u8 *base, *dmem;
+	unsigned int i;
+
+	memset(rom, 0, sizeof(rom));
+	/* NVGI v3 header at 0, directory ("RFRD") at 0x1000 pointing at nvgi_image. */
+	put32(rom + 0, 0x4947564eu);
+	put32(rom + 4, 3u << 8);
+	put32(rom + 8, 0x20);
+	put32(rom + 0x20, 0);			/* flash = 0 -> dir = 0x1000 */
+	put32(rom + 0x1000, 0x44524652u);	/* "RFRD" */
+	put32(rom + 0x1008, nvgi_image);
+
+	/* PCI expansion ROM at nvgi_image, 0x600 bytes (3 * 512), last image. */
+	base = rom + nvgi_image;
+	put16(base + 0, 0xaa55);
+	put16(base + 0x18, 0x20);		/* PCIR offset */
+	put32(base + 0x20, 0x52494350u);	/* "PCIR" */
+	put16(base + 0x20 + 0x0a, 0x18);
+	put16(base + 0x20 + 0x10, 3);		/* 1536 bytes */
+	base[0x20 + 0x14] = 0;
+	base[0x20 + 0x15] = 0x80;		/* last image */
+
+	/* BIT header (12 bytes) + 1 token (6 bytes) at bit_off. */
+	put16(base + bit_off, 0xb8ff);
+	put32(base + bit_off + 2, 0x00544942u);	/* "BIT\0" */
+	base[bit_off + 8] = 12;			/* header size */
+	base[bit_off + 9] = 6;			/* token stride */
+	base[bit_off + 10] = 1;			/* 1 token */
+	for (i = 0; i < 11; i++)
+		sum += base[bit_off + i];
+	base[bit_off + 11] = (u8)(0 - sum);
+	base[bit_off + 12] = 0x70;		/* Falcon data token */
+	base[bit_off + 13] = 2;			/* version 2 */
+	put16(base + bit_off + 14, 4);		/* data length */
+	put16(base + bit_off + 16, tok_ptr);
+	put32(base + tok_ptr, ucode_off);
+
+	/* Ucode table v1 with 1 entry for app 0x85. */
+	base[ucode_off + 0] = 1;
+	base[ucode_off + 1] = 6;
+	base[ucode_off + 2] = 6;
+	base[ucode_off + 3] = 1;
+	base[ucode_off + 6] = 0x85;
+	put32(base + ucode_off + 8, desc_off);
+
+	/* v3 FWSEC descriptor: 44B header + 1x384B sig, 256B IMEM + 256B DMEM. */
+	put32(base + desc_off + 0, 1u | (3u << 8) | (desc_size << 16));
+	put32(base + desc_off + 4, 512);	/* stored image bytes */
+	put32(base + desc_off + 8, 0);		/* pkc_off (unused here) */
+	put32(base + desc_off + 12, 0x10);	/* interface_off in DMEM */
+	put32(base + desc_off + 16, 0);		/* imem_pa */
+	put32(base + desc_off + 20, 256);	/* imem_size */
+	put32(base + desc_off + 24, 0);		/* imem_va */
+	put32(base + desc_off + 28, 0);		/* dmem_pa */
+	put32(base + desc_off + 32, 384);	/* dmem_size: must hold 384B pkc */
+	/* Adjust stored image size to hold 256B IMEM + 512B DMEM = 768B. */
+	put32(base + desc_off + 4, 768);
+	put16(base + desc_off + 36, 0x400);	/* GSP engine_mask */
+	base[desc_off + 38] = 1;		/* ucode_id */
+	base[desc_off + 39] = 1;		/* sig_count */
+	put16(base + desc_off + 40, 1);		/* sig_versions: bit 0 */
+
+	CHECK_EQ(gpu_unlock_vbios_fwsec(rom, sizeof(rom), &fw), 0);
+	CHECK_EQ(fw.version, 3);
+	CHECK_EQ(fw.image_off, nvgi_image + img_off);
+	CHECK_EQ(fw.image_size, 768);
+	CHECK_EQ(fw.sig_off, nvgi_image + desc_off + 44);
+	CHECK_EQ(fw.sig_bytes, 384);
+	CHECK_EQ(fw.engine_mask, 0x400);
+
+	/* Populate synthetic DMEM interface table + v3 mapper and patch FRTS. */
+	{
+		static u8 image[768];
+		const u64 frts = 0x2fde00000ull;
+
+		memset(image, 0, sizeof(image));
+		dmem = image + fw.data_off;
+		/* Interface header at 0x10: version=1, hdr=4, stride=8, entries=2. */
+		dmem[0x10] = 1; dmem[0x11] = 4; dmem[0x12] = 8; dmem[0x13] = 2;
+		put32(dmem + 0x14, 1); put32(dmem + 0x18, 0);
+		put32(dmem + 0x1c, 4); put32(dmem + 0x20, 0x40); /* mapper at 0x40 */
+		put16(dmem + 0x44, 3);		/* mapper v3 */
+		put16(dmem + 0x46, 64);		/* mapper size */
+		put32(dmem + 0x48, 0xa0);	/* cmd_off */
+		put32(dmem + 0x4c, 44);		/* cmd_size */
+
+		CHECK_EQ(gpu_unlock_fwsec_patch_frts(image, &fw, frts), 0);
+		CHECK_EQ(get32(dmem + 0x40 + 44), 0x15);
+		CHECK_EQ(get32(dmem + 0xa0 + 32), (u32)(frts >> 12));
+		CHECK_EQ(get32(dmem + 0xa0 + 36), 0x100);
+		CHECK_EQ(get32(dmem + 0xa0 + 40), 2);
+		CHECK_EQ(gpu_unlock_fwsec_patch_frts(image, &fw, frts + 1), -EINVAL);
+	}
+
+	/* Regression: flash + 0x1000 must not wrap in 32-bit arithmetic. */
+	put32(rom + 0x20, 0xfffff000u);
+	put32(rom + 0, 0x4947564eu);
+	CHECK(gpu_unlock_vbios_fwsec(rom, sizeof(rom), &fw) < 0);
+}
+
 static void test_vbios_rejects_garbage(void)
 {
 	struct gpu_unlock_fwsec fw;
@@ -464,6 +647,7 @@ static void test_error_reason(void)
 	CHECK(strcmp(gpu_unlock_error_reason(-ENODEV), "device not supported or chip mismatch") == 0);
 	CHECK(strcmp(gpu_unlock_error_reason(-ENOENT), "firmware missing") == 0);
 	CHECK(strcmp(gpu_unlock_error_reason(-EALREADY), "already unlocked") == 0);
+	CHECK(strcmp(gpu_unlock_error_reason(-ENXIO), "not bound to nvidia") == 0);
 	CHECK(strcmp(gpu_unlock_error_reason(-1234), "error") == 0);
 }
 
@@ -498,7 +682,27 @@ static void test_status_head(void)
 	gpu_unlock_status_head(buf, sizeof(buf), "all", 1, 0);
 	CHECK(strstr(buf, "status: failed") != NULL);
 
-	/* truncated: no overflow, terminated, and it stops growing */
+	/* long targets list must not truncate or drop the newline */
+	{
+		const char *many =
+			"0000:01:00.0,0000:02:00.0,0000:03:00.0,0000:04:00.0,"
+			"0000:05:00.0,0000:06:00.0,0000:07:00.0,0000:08:00.0,"
+			"0000:09:00.0,0000:0a:00.0,0000:0b:00.0,0000:0c:00.0";
+		char big[512];
+
+		n = gpu_unlock_status_head(big, sizeof(big), many, 0, 0);
+		CHECK(strstr(big, many) != NULL);
+		CHECK(strstr(big, "\nreason: no matching supported cards found\n") != NULL);
+		CHECK_EQ(n, strlen(big));
+
+		n = gpu_unlock_status_head(big, sizeof(big), many, 12, 12);
+		CHECK(strstr(big, many) != NULL);
+		CHECK(strstr(big, "\ncards: 12/12 unlocked\n") != NULL);
+		CHECK_EQ(n, strlen(big));
+	}
+
+	/* zero-sized buffer and truncated buffer */
+	CHECK_EQ(gpu_unlock_status_head(buf, 0, "all", 1, 1), 0);
 	{
 		char small[32];
 
@@ -542,19 +746,36 @@ static void test_status_card(void)
 	CHECK(strstr(buf, "patched") != NULL);
 	CHECK(strstr(buf, "failed") != NULL);
 	CHECK_EQ(n, strlen(buf));
+
+	/* zero-sized buffer must return 0, not wrap size - 1 */
+	CHECK_EQ(gpu_unlock_status_card(buf, 0, 0, &ok), 0);
+	CHECK_EQ(gpu_unlock_status_card(buf, 0, 0, NULL), 0);
+	/* truncated card line: no overflow, NUL-terminated, canary intact */
+	{
+		char small[32];
+
+		memset(small, 0x7f, sizeof(small));
+		n = gpu_unlock_status_card(small, 16, 0, &ok);
+		CHECK(n <= 15);
+		CHECK_EQ(small[n], '\0');
+		CHECK_EQ(small[16], 0x7f);
+	}
 }
 
 int main(void)
 {
 	test_cards_are_ampere_only();
 	test_ga102_recipe();
+	test_payload_build();
 	test_layout_ga102();
 	test_wpr_meta_pack();
 	test_boot_desc();
 	test_radix_plan();
+	test_radix_page_and_dma_cmd();
 	test_booter_patch_and_fuse();
 	test_elf_section();
 	test_gfw_assess();
+	test_vbios_fwsec_and_patch();
 	test_vbios_rejects_garbage();
 	test_ampere_device_ids();
 	test_error_reason();

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,7 +33,7 @@ class PinnedHashes(unittest.TestCase):
 class Verification(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: [p.unlink() for p in self.directory.iterdir()] and self.directory.rmdir())
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
 
     def write(self, name: str, payload: bytes) -> Path:
         path = self.directory / name
@@ -66,6 +67,15 @@ class Verification(unittest.TestCase):
         }
         self.write("cached.bin", b"something else")
         with self.assertRaises(ValueError):
+            fetch_artifacts.fetch(entry, self.directory, True)
+
+    def test_offline_cache_miss_fails(self) -> None:
+        entry = {
+            "filename": "missing.bin",
+            "url": "https://example.invalid/missing.bin",
+            "sha256": hashlib.sha256(b"expected").hexdigest(),
+        }
+        with self.assertRaises(FileNotFoundError):
             fetch_artifacts.fetch(entry, self.directory, True)
 
 

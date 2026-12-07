@@ -193,11 +193,12 @@ int gpu_unlock_vbios_fwsec(const u8 *rom, size_t length, struct gpu_unlock_fwsec
 			return GU_DIAG(-EOPNOTSUPP);
 		{
 			u32 total = r32(rom + 8) & 0xfffffu;
-			u32 flash, dir;
+			u32 flash;
+			u64 dir;
 			if (range(length, total, 4))
 				return GU_DIAG(-EINVAL);
 			flash = r32(rom + total);
-			dir = flash + 0x1000u;
+			dir = (u64)flash + 0x1000u;
 			if (range(length, dir, 12) || r32(rom + dir) != 0x44524652u)
 				return GU_DIAG(-EINVAL);
 			image = r32(rom + dir + 8);

@@ -118,7 +118,7 @@ static const struct gu_family ga10x = {
 #define GA107(id) { id, 0x177, &ga10x }
 
 static const struct gu_card cards[] = {
-	/* GA102/GA103/GA104/GA106: RTX 30 series */
+	/* GA102/GA103/GA104/GA106/GA107: GeForce RTX 30 series */
 	GA102(0x2200), GA102(0x2203), GA102(0x2204), GA102(0x2205),
 	GA102(0x2206), GA102(0x2207), GA102(0x2208), GA102(0x220a),
 	GA102(0x220d), GA102(0x2216), GA102(0x222b), GA102(0x222f),
@@ -141,18 +141,17 @@ static const struct gu_card cards[] = {
 	/* GA106 mobile: RTX 3060 Laptop. */
 	GA106(0x2520), GA106(0x2560),
 
-	/* GA107: RTX 2050, RTX 3050 and their laptop parts. The chip id is
-	 * hardware-confirmed for 0x25ed (RTX 2050, PR #357) and 0x25a5 (RTX 3050
-	 * Mobile, PR #222); the rest come from the same family's ID list. */
-	GA107(0x2582),
+	/* GA107: GeForce RTX 2050, RTX 3050, MX570 and their laptop parts.
+	 * Professional/datacenter GA107GL/GLM IDs (A2/A16, RTX A-series) are
+	 * intentionally excluded so targets=all skips already-full-rate cards.
+	 * The chip id is hardware-confirmed for 0x25ed (RTX 2050, PR #357) and
+	 * 0x25a5 (RTX 3050 Mobile, PR #222). */
+	GA107(0x2582), GA107(0x2583), GA107(0x2584),
 	GA107(0x25a0), GA107(0x25a2), GA107(0x25a4), GA107(0x25a5),
 	GA107(0x25a6), GA107(0x25a7), GA107(0x25a9), GA107(0x25aa),
 	GA107(0x25ab), GA107(0x25ac), GA107(0x25ad), GA107(0x25af),
-	GA107(0x25b6), GA107(0x25b8), GA107(0x25b9), GA107(0x25ba),
-	GA107(0x25bb), GA107(0x25bc), GA107(0x25bd), GA107(0x25be),
-	GA107(0x25bf), GA107(0x25e0), GA107(0x25e2), GA107(0x25e5),
+	GA107(0x25e0), GA107(0x25e2), GA107(0x25e5),
 	GA107(0x25ec), GA107(0x25ed),
-	GA107(0x25f9), GA107(0x25fa), GA107(0x25fb),
 };
 
 const struct gu_card *gu_card_find(u16 device)

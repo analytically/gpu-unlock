@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 name: Unraid
 
+# Manual dispatch only on this fork; do not auto-publish daily Unraid releases.
 on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: '17 5 * * *'
   workflow_dispatch:
 
 permissions:

@@ -30,6 +30,8 @@ $install
 test -f "$src/dkms.conf"
 test -f "$src/main.c"
 test -f "$fw/gsp_ga10x.bin"
+test -f "$fw/gsp_boot_ga102.bin"
+test -f "$fw/gsp_boot_desc_ga102.bin"
 test -f "$fw/booter_load_ga102.bin"
 test -f "$dracut"
 test -f "$boot"

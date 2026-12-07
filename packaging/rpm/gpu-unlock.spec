@@ -3,7 +3,7 @@
 Name: gpu-unlock
 Version: 2.0.0
 Release: 1%{?dist}
-Summary: RTX 3090 BF16 unlock before the NVIDIA driver loads
+Summary: Ampere pre-driver hardware unlock before the NVIDIA driver loads
 License: GPL-2.0-only
 BuildArch: noarch
 Source0: gpu-unlock-%{version}.tar.xz
@@ -18,11 +18,11 @@ BuildRequires: python3
 BuildRequires: zstd
 
 %description
-Kernel module that unlocks RTX 3090 BF16 throughput before the unmodified
-NVIDIA driver binds, opted in on the kernel command line.
+Kernel module that unlocks Ampere (GA10x) tensor throughput before the
+unmodified NVIDIA driver binds, opted in on the kernel command line.
 
 %package dkms
-Summary: RTX 3090 BF16 unlock kernel source
+Summary: Ampere pre-driver hardware unlock kernel source
 Requires: dkms
 Requires(post): dkms
 Requires(preun): dkms
@@ -129,7 +129,7 @@ fi
 
 %changelog
 * Tue Oct 27 2026 Zagitta <zetlon+github@gmail.com> - 2.0.0-1
-- Add Turing and Ada Lovelace support.
+- Ampere GA10x-only branch with status knob, late-failure containment, and pinned input hashes.
 
 * Mon Sep 28 2026 Zagitta <zetlon+github@gmail.com> - 1.1.0-1
 - Initial release.

@@ -4,7 +4,7 @@
      packages it builds for each Unraid kernel. -->
 <!DOCTYPE PLUGIN [
   <!ENTITY name    "gpu-unlock">
-  <!ENTITY author  "Zagitta">
+  <!ENTITY author  "analytically">
   <!ENTITY version "@VERSION@">
   <!ENTITY repoURL "https://github.com/&author;/&name;">
   <!ENTITY relURL  "&repoURL;/releases/download/unraid">

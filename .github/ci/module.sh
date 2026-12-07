@@ -33,7 +33,7 @@ for kdir in /usr/src/linux-headers-*-amd64 /usr/src/linux-headers-*-generic \
 	case " $built " in *" $kdir "*) continue ;; esac
 	echo "Building against $kdir"
 	make -C kernel/gpu_unlock KDIR="$kdir" clean
-	make -C kernel/gpu_unlock KDIR="$kdir" KCFLAGS=-Werror
+	make -C kernel/gpu_unlock KDIR="$kdir" W=1 KCFLAGS=-Werror
 	test -f kernel/gpu_unlock/gpu_unlock.ko
 	built="$built $kdir"
 done
